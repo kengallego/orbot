@@ -1,0 +1,7 @@
+name=Orbot
+author=Ken
+description=Talk to Claude or Codex on your computer
+bundleID=local.ken.orbot
+version=0.9.1
+buildNumber=14
+imagePath=lanzador

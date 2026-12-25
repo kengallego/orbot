@@ -1,0 +1,13 @@
+mac/target/
+playdate/build/
+playdate/*.pdx
+playdate/*.zip
+playdate/Source/pdex.*
+playdate/Source/servidor.txt
+.DS_Store
+puente/node_modules/
+puente/.wrangler/
+playdate/pruebas/glifos.h
+playdate/Source/manivela/
+paquetes/.cache/
+publicar/
