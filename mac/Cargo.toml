@@ -1,0 +1,45 @@
+[package]
+name = "orbot"
+version = "0.9.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+blake2 = "0.11.0"
+chacha20poly1305 = "0.11.0"
+dunce = "1"
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
+rand = "0.10.5"
+regex = "1.13.2"
+rfd = "0.18.0"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+sys-locale = "0.3.2"
+tempfile = "3.27.0"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "process", "io-util", "sync", "time", "signal"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+ureq = "3.6.0"
+uuid = { version = "1.29.3", features = ["v4"] }
+which = "8.0.7"
+whisper-rs = "0.16.0"
+x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.32.0", features = ["signal"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+whisper-rs = { version = "0.16.0", features = ["metal"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+jbonsai = "0.4.2"
+jpreprocess = { version = "=0.17.0", default-features = false, features = ["tokenizer"] } # con su diccionario, en descargas.rs
+
+[profile.release]
+strip = true
+
+[build-dependencies]
+cc = "1.14.0"
+winresource = "0.1.34"
