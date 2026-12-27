@@ -1,0 +1,11 @@
+{
+	"$schema": "./node_modules/wrangler/config-schema.json",
+	"name": "orbot",
+	"main": "src/puente.js",
+	"compatibility_date": "2026-12-01",
+	"workers_dev": true,
+	"observability": { "enabled": false }, // sin registros de quién se conecta
+	"durable_objects": { "bindings": [{ "name": "SALAS", "class_name": "Sala" }] },
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["Sala"] }], // SQLite: lo único que admite el plan gratuito
+	"ratelimits": [{ "name": "LIMITE", "namespace_id": "8790", "simple": { "limit": 30, "period": 60 } }]
+}
