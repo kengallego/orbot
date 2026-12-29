@@ -25,14 +25,28 @@ use crate::{
 const BRIDGE: &str = include_str!("../../bridge.txt");
 
 /// What is chosen in the window. The ORBOT_… variables override it.
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     #[serde(alias = "carpeta")]
     pub folder: Option<PathBuf>,
     #[serde(alias = "cambios")]
     pub changes: bool,
-    pub codex: bool,
+    /// The AIs the console can use. It only offers these; nothing else can be turned on from there.
+    pub use_claude: bool,
+    pub use_codex: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { folder: None, changes: false, use_claude: true, use_codex: true }
+    }
+}
+
+impl Settings {
+    fn uses(&self, engine: Engine) -> bool {
+        if engine == Engine::Claude { self.use_claude } else { self.use_codex }
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -40,6 +54,7 @@ pub enum Stage {
     Preparing,
     NeedsFolder,
     NeedsAi,
+    NoneChosen,
     Downloading(u64, u64),
     Loading,
     Ready,
@@ -51,6 +66,8 @@ pub struct Panel {
     pub stage: Mutex<Stage>,
     pub bridge: AtomicBool,
     pub console: AtomicBool,
+    /// Installed and signed in, whether chosen or not.
+    pub installed: Mutex<Vec<Engine>>,
 }
 
 pub struct Service {
@@ -87,7 +104,7 @@ impl Service {
         platform::private_dir(&data)?;
         rename_old_files(&data);
         let saved = std::fs::read(data.join("settings.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
-        let panel = Panel { stage: Mutex::new(Stage::Preparing), bridge: false.into(), console: false.into() };
+        let panel = Panel { stage: Mutex::new(Stage::Preparing), bridge: false.into(), console: false.into(), installed: Mutex::default() };
         Ok(Arc::new(Self {
             data,
             panel: Arc::new(panel),
@@ -101,7 +118,9 @@ impl Service {
         let mut a = self.settings.lock().unwrap().clone();
         a.folder = variable("ORBOT_FOLDER").map(PathBuf::from).or(a.folder).filter(|c| c.is_dir());
         a.changes = variable("ORBOT_CHANGES").map_or(a.changes, |v| v == "yes");
-        a.codex = variable("ORBOT_AI").map_or(a.codex, |v| v == "codex");
+        if let Some(v) = variable("ORBOT_AI") {
+            (a.use_claude, a.use_codex) = (v != "codex", v != "claude");
+        }
         a
     }
 
@@ -159,7 +178,7 @@ impl Service {
     /// Nothing if something is missing that the person has to do; the panel already says so.
     async fn prepare(&self, transcriber: &mut Option<Arc<voice::Transcriber>>) -> Result<Option<Arc<App>>> {
         let chosen = self.settings();
-        let Some(folder) = chosen.folder else {
+        let Some(folder) = chosen.folder.clone() else {
             self.set_stage(Stage::NeedsFolder);
             return Ok(None);
         };
@@ -169,12 +188,15 @@ impl Service {
                 engines.push(m);
             }
         }
+        *self.panel.installed.lock().unwrap() = engines.clone();
         if engines.is_empty() {
             self.set_stage(Stage::NeedsAi);
             return Ok(None);
         }
-        if chosen.codex {
-            engines.reverse();
+        engines.retain(|&m| chosen.uses(m));
+        if engines.is_empty() {
+            self.set_stage(Stage::NoneChosen);
+            return Ok(None);
         }
 
         let synth = voice::Synth::new(&self.data, ["ORBOT_VOICE_ES", "ORBOT_VOICE_EN", "ORBOT_VOICE_JA"].map(variable));
@@ -244,6 +266,7 @@ impl Stage {
             Stage::Preparing => ui_text("Abriendo Orbot…", "Opening Orbot…").into(),
             Stage::NeedsFolder => ui_text("Elige una carpeta para empezar", "Choose a folder to start").into(),
             Stage::NeedsAi => ui_text("Instala Claude Code o Codex", "Install Claude Code or Codex").into(),
+            Stage::NoneChosen => ui_text("Marca Claude, Codex o los dos", "Tick Claude, Codex or both").into(),
             Stage::Downloading(done, total) => {
                 let mb = |b: &u64| b / 1_000_000;
                 format!("{} {} / {} MB", ui_text("Descargando las voces:", "Downloading voices:"), mb(done), mb(total))
@@ -252,5 +275,23 @@ impl Stage {
             Stage::Ready => ui_text("Listo", "Ready").into(),
             Stage::Failed(e) => e.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_from_0_9_keep_the_folder_and_use_both_ais() {
+        let s: Settings = serde_json::from_str(r#"{"carpeta":"/a","cambios":true,"codex":false}"#).unwrap();
+        assert_eq!((s.folder, s.changes), (Some("/a".into()), true));
+        assert!(s.use_claude && s.use_codex);
+    }
+
+    #[test]
+    fn only_the_chosen_ais_are_used() {
+        let s = Settings { use_claude: false, ..Default::default() };
+        assert!(!s.uses(Engine::Claude) && s.uses(Engine::Codex));
     }
 }

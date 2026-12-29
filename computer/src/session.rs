@@ -129,7 +129,7 @@ async fn converse(app: Arc<App>, input: &mut mpsc::Receiver<Frame>, output: Outp
             }
             b'L' => {
                 list = chats(&app).await?;
-                for e in list.iter().filter(|e| app.engines.contains(&e.engine)) {
+                for e in &list {
                     output.send((b'I', e.frame(language))).await?;
                 }
                 output.send((b'J', vec![])).await?;
@@ -159,9 +159,13 @@ async fn converse(app: Arc<App>, input: &mut mpsc::Receiver<Frame>, output: Outp
     Ok(())
 }
 
+/// Only those of the AIs in use.
 async fn chats(app: &Arc<App>) -> Result<Vec<Entry>> {
-    let app = app.clone();
-    Ok(tokio::task::spawn_blocking(move || history::list(&app.home, &app.folder)).await?)
+    let list = tokio::task::spawn_blocking({
+        let app = app.clone();
+        move || history::list(&app.home, &app.folder)
+    });
+    Ok(list.await?.into_iter().filter(|e| app.engines.contains(&e.engine)).collect())
 }
 
 /// Switches to a stored chat and sends the console the last things said in it.

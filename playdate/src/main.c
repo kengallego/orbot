@@ -742,7 +742,10 @@ static void leave_turn(char kind, const char* d, int n, const char* what) { // t
 
 static int connected(void) { return state != CONNECTING && state != PAIRING; }
 
-static const char* new_chat_title(char m) { return m == 'x' ? T("Charla nueva con Codex", "New chat with Codex", "Codexと新しい会話") : T("Charla nueva con Claude", "New chat with Claude", "Claudeと新しい会話"); }
+static const char* new_chat_title(char m) { // with a single AI there is nothing to choose
+	if (strlen(engines) < 2) return T("Chat nuevo", "New chat", "新しい会話");
+	return m == 'x' ? T("Chat nuevo con Codex", "New chat with Codex", "Codexと新しい会話") : T("Chat nuevo con Claude", "New chat with Claude", "Claudeと新しい会話");
+}
 static void chat_with(char m) {
 	if (!connected()) return;
 	engine = m;

@@ -33,7 +33,7 @@ pub struct App {
     home: PathBuf,
     folder: PathBuf,
     settings: ai::Settings,
-    /// The available ones; the first is used for new chats.
+    /// The ones available and chosen in the window; the first is used until the console picks another.
     engines: Vec<ai::Engine>,
     own_chats: history::OwnChats,
     /// The last chat, to resume it if the connection drops.

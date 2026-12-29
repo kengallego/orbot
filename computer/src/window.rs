@@ -26,7 +26,7 @@ pub fn open(service: Arc<Service>, rt: Handle, repeated: bool) -> Result<()> {
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../packaging/orbot.png"))?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([440.0, 490.0])
+            .with_inner_size([440.0, 535.0])
             .with_min_inner_size([400.0, 320.0])
             .with_app_id("orbot")
             .with_icon(icon),
@@ -133,7 +133,7 @@ impl Window {
             _ => {}
         }
         divider(ui);
-        self.folder(ui, &stage);
+        self.folder(ui);
         divider(ui);
         small(ui, ui_text(
             "Deja Orbot abierto mientras uses la Playdate. Puedes minimizarlo.",
@@ -205,9 +205,9 @@ impl Window {
         }
     }
 
-    fn folder(&mut self, ui: &mut Ui, stage: &Stage) {
+    fn folder(&mut self, ui: &mut Ui) {
         let mut a = self.service.settings();
-        let before = (a.changes, a.codex);
+        let before = (a.changes, a.use_claude, a.use_codex);
         ui.label(RichText::new(ui_text("Carpeta que puede ver la IA", "Folder the AI can see")).strong());
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -228,15 +228,22 @@ impl Window {
         } else {
             ui_text("Ahora solo puede leerla y buscar en internet.", "Right now it can only read it and search the web.")
         });
-        if *stage == Stage::Ready && self.service.app().is_some_and(|app| app.engines.len() > 1) {
+        let installed = self.service.panel.installed.lock().unwrap().clone();
+        if !installed.is_empty() {
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(ui_text("Charlas nuevas con", "New chats with")).strong());
-                ui.radio_value(&mut a.codex, false, Engine::Claude.name());
-                ui.radio_value(&mut a.codex, true, Engine::Codex.name());
+            ui.label(RichText::new(ui_text("IA que puede usar la Playdate", "AI the Playdate can use")).strong());
+            ui.horizontal_wrapped(|ui| {
+                for (engine, used) in [(Engine::Claude, &mut a.use_claude), (Engine::Codex, &mut a.use_codex)] {
+                    if installed.contains(&engine) {
+                        ui.checkbox(used, engine.name());
+                    } else {
+                        let missing = ui_text("no instalado o sin sesión iniciada", "not installed or not signed in");
+                        ui.add_enabled(false, egui::Checkbox::new(&mut false, format!("{}: {missing}", engine.name())));
+                    }
+                }
             });
         }
-        if before != (a.changes, a.codex) {
+        if before != (a.changes, a.use_claude, a.use_codex) {
             self.save(a);
         }
     }
