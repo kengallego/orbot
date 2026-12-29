@@ -6,63 +6,32 @@
 
 Hold A, ask out loud and listen to the answer. In English, Spanish and Japanese.
 
-[**Download**](../../releases/latest) · [Install](#install) · [Use](#use) · [Security](#security) · [Development](#development)
+[**Download**](../../releases/latest)
 
-</div>
-
-The console records and plays. Your computer transcribes, asks **Claude Code** or **Codex** through your own session, and reads
-the answer aloud. No new accounts and no API keys: everyone uses their own computer and their own subscription.
-
-<div align="center">
 <img src="docs/demo.gif" width="400" alt="A complete question: the ball waits, listens, thinks and answers">
+
 </div>
 
-## What it looks like
-
-The ball tells you what is going on.
-
-| Waiting | Listening |
-|:---:|:---:|
-| <img src="docs/idle.png" width="380" alt="Still ball with the text “Hold A to talk”"> | <img src="docs/listening.png" width="380" alt="Large round ball with the text “Listening”"> |
-| **Thinking** | **Answering** |
-| <img src="docs/thinking.png" width="380" alt="Two small spinning balls with the text “Thinking”"> | <img src="docs/speaking.png" width="380" alt="Large ball with its edge deformed by the voice"> |
-
-| Text mode | History |
-|:---:|:---:|
-| <img src="docs/text-mode.png" width="380" alt="The chat in bubbles: the person on the right in black and the AI on the left"> | <img src="docs/history.png" width="380" alt="List of saved Claude and Codex chats, with folder and age"> |
-| **Languages** | **Pairing** |
-| <img src="docs/languages.png" width="380" alt="List of languages: English, Spanish and Japanese"> | <img src="docs/pairing.png" width="380" alt="9-digit code to type on the computer"> |
-
-<sub>Screenshots of the console app, with a sample chat.</sub>
+Orbot uses the **Claude Code** or **Codex** already on your computer, with your own session. No new accounts, no API keys.
 
 ## Install
 
 You need a Playdate with Wi-Fi and a computer with [Claude Code](https://code.claude.com/docs/en/quickstart) or
 [Codex](https://developers.openai.com/codex/cli) installed and signed in.
 
-<img src="docs/window.png" width="330" align="right" alt="Orbot's window on the computer: Playdate code, folder and permissions">
+1. **Playdate:** upload `Orbot.pdx.zip` to [play.date/account/sideload](https://play.date/account/sideload/) and install it from
+   Settings → Games.
+2. **Computer:** open `Orbot-Mac.zip`, `Orbot-Windows.exe` or `Orbot-Linux.tar.gz`. All of them are in the
+   [latest release](../../releases/latest).
+3. **Choose** the folder the AI can see, and tick Claude, Codex or both.
+4. **Pair:** type the code shown on the Playdate. Only the first time.
 
-**1. On the Playdate.** Download `Orbot.pdx.zip` from the [latest release](../../releases/latest), upload it to
-[play.date/account/sideload](https://play.date/account/sideload/) and install it from Settings → Games on the console.
-
-**2. On the computer.** Download yours and open it:
-
-| System | File | If it warns you on opening |
-|---|---|---|
-| Mac 12 or later | `Orbot-Mac.zip` | System Settings → Privacy & Security → Open Anyway |
-| Windows 10 or later | `Orbot-Windows.exe` | More info → Run anyway |
-| Linux x86-64 (Ubuntu 22.04, Debian 12 or later) | `Orbot-Linux.tar.gz` | — |
-
-The warning appears because the programs are not signed.
-
-**3. Choose the folder** the AI will be able to see. The voices are downloaded the first time: about 575 MB on a Mac with Apple
-Silicon, 190 MB on an Intel Mac and 360 MB on Windows and Linux.
-
-**4. Type the code** of 9 digits shown on the console. Only the first time.
+<div align="center">
+<img src="docs/pairing.png" width="380" alt="The Playdate shows a 9-digit code"> &nbsp;
+<img src="docs/window.png" width="230" alt="Orbot's window on the computer, where the code is typed">
+</div>
 
 Keep Orbot open on the computer while you use the Playdate.
-
-<br clear="right">
 
 ## Use
 
@@ -70,20 +39,40 @@ Keep Orbot open on the computer while you use the Playdate.
 |---|---|
 | **A** (hold) | Talk; it is sent when you let go |
 | **B** | Interrupt the answer, or go back |
-| **D-pad left** | Open the history |
-| **Crank** | Scroll through lists and the chat in text mode |
+| **D-pad left** | History and new chats |
+| **Crank** | Scroll |
 
-In the console's menu:
+**Text mode** and **Languages** are in the console's menu.
 
-- **Text mode**: shows the written chat. At the very bottom, the view follows the new text.
-- **Languages** (*Idiomas* in Spanish): English, the default, Spanish or Japanese. It changes what Orbot understands, what it says
-  and the console's texts. The menu is drawn by the system, so in Japanese it stays in English.
+By default, Orbot changes nothing on your computer.
 
-The **history** gathers the last 30 Claude Code and Codex chats in the allowed folder, including those started on the computer.
-The ones Orbot didn't start continue as a copy, leaving the original untouched. At the top you start a new chat with each AI; at the
-end there is the option to connect to another computer.
+## More
 
-## Security
+<details>
+<summary><b>If your system warns you when opening it</b></summary>
+
+The programs are not signed.
+
+- **Mac** (12 or later): System Settings → Privacy & Security → Open Anyway.
+- **Windows** (10 or later): More info → Run anyway.
+
+Linux needs x86-64 and Ubuntu 22.04, Debian 12 or later. The first time, the voices are downloaded: about 575 MB on a Mac with Apple
+Silicon, 190 MB on an Intel Mac and 360 MB on Windows and Linux.
+
+</details>
+
+<details>
+<summary><b>Chats and history</b></summary>
+
+The history gathers the last 30 Claude Code and Codex chats in the allowed folder, including those started on the computer. The ones
+Orbot didn't start continue as a copy, leaving the original untouched.
+
+The Playdate only offers the AIs ticked on the computer: with both, you choose between Claude and Codex for each new chat.
+
+</details>
+
+<details>
+<summary><b>Security and privacy</b></summary>
 
 - **By default it changes nothing.** Claude only reads the chosen folder, without `.env` files or keys, and searches the web.
 - Codex works with commands inside its sandbox, with no network. It can **read** files outside the folder.
@@ -94,7 +83,10 @@ end there is the option to connect to another computer.
 - Your voice is transcribed and generated on your computer. The AI receives the text.
 - To forget the paired consoles on a Mac, delete `~/Library/Application Support/Orbot/consoles.json` with Orbot closed.
 
-## Status
+</details>
+
+<details>
+<summary><b>What has been tested</b></summary>
 
 | | Tested |
 |---|---|
@@ -105,9 +97,10 @@ end there is the option to connect to another computer.
 
 The Japanese texts haven't been reviewed by a speaker.
 
----
+</details>
 
-## Development
+<details>
+<summary><b>How it works</b></summary>
 
 ```mermaid
 flowchart LR
@@ -125,7 +118,10 @@ flowchart LR
 | `bridge/` | The Worker that joins the two, within the free plan |
 | `packaging/` | What is needed to package for Mac, Windows and Linux |
 
-### Build
+</details>
+
+<details>
+<summary><b>Build</b></summary>
 
 You need a Mac, Rust, the [Playdate SDK](https://play.date/dev/) in `~/Developer/PlaydateSDK`, the `arm-none-eabi-gcc` compiler
 and `brew install cmake`.
@@ -138,7 +134,10 @@ and `brew install cmake`.
 
 With `ORBOT_SIGNATURE="Developer ID Application: …"`, `package.sh` signs the Mac one with an Apple developer account.
 
-### Your own bridge
+</details>
+
+<details>
+<summary><b>Your own bridge</b></summary>
 
 `bridge.txt` holds the address used by the console and the computer. To use another one:
 
@@ -150,7 +149,10 @@ npx wrangler login && npx wrangler deploy
 
 Write the domain it shows in `bridge.txt`, without `https://`, and build the console and the computer program again.
 
-### Settings
+</details>
+
+<details>
+<summary><b>Settings</b></summary>
 
 These variables override the window. `orbot --terminal` opens it without one.
 
@@ -158,20 +160,26 @@ These variables override the window. `orbot --terminal` opens it without one.
 |---|---|
 | `ORBOT_FOLDER` | Folder the AI can see |
 | `ORBOT_CHANGES=yes` | Allows modifying files in that folder |
-| `ORBOT_AI` | `claude` (default) or `codex`, for new chats |
+| `ORBOT_AI` | `claude`, `codex` or `both`: the AIs the console can use |
 | `ORBOT_MODEL`, `ORBOT_CODEX_MODEL` | The model. For Claude, `haiku` by default, the fastest |
 | `ORBOT_VOICE_EN`, `ORBOT_VOICE_ES`, `ORBOT_VOICE_JA` | Voices from `say -v '?'` (Samantha, Mónica and Kyoko) or, outside the Mac, from Piper and an `.htsvoice` for Japanese |
 | `ORBOT_LANGUAGE` | `es` or `en`, for the window |
 | `ORBOT_BRIDGE`, `ORBOT_DATA`, `ORBOT_WHISPER` | Bridge address, data folder and model path |
 
-### Tests
+</details>
+
+<details>
+<summary><b>Tests</b></summary>
 
 `cargo test` in `computer/`. `playdate/tests/bench.sh folder` runs the real console app on the Mac, against a bridge and an Orbot
 that are already open. The folder holds `server.txt` (the bridge address) and `voice.mulaw`, a question in μ-law at 14,700 Hz.
 `ORBOT_SCRIPT` simulates buttons (see `demo` in `main.c`), `ORBOT_IDLE=1` leaves it connected without talking and `ORBOT_SHOT_MS`
 sets how often it saves a screenshot.
 
-## Credits
+</details>
+
+<details>
+<summary><b>Credits</b></summary>
 
 - [Whisper](https://github.com/ggml-org/whisper.cpp) (MIT), [Piper](https://github.com/rhasspy/piper) (MIT) and
   [Monocypher](https://monocypher.org) (CC0 or BSD).
@@ -181,5 +189,7 @@ sets how often it saves a screenshot.
   ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
 - Japanese: [jpreprocess](https://github.com/jpreprocess/jpreprocess), [jbonsai](https://github.com/jpreprocess/jbonsai) and
   NAIST-jdic (BSD).
+
+</details>
 
 Orbot is a personal project, not affiliated with Panic, Anthropic or OpenAI.
