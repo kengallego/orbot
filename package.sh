@@ -40,7 +40,7 @@ if wants windows; then
 	avx="-Wa,-muse-unaligned-vector-move -D_WIN32_WINNT=0x0601"
 	in_docker x86_64-pc-windows-gnu -e CMAKE=/orbot/packaging/cmake-windows.sh -e CFLAGS_x86_64_pc_windows_gnu=$avx -e CXXFLAGS_x86_64_pc_windows_gnu=$avx \
 		-e "BINDGEN_EXTRA_CLANG_ARGS=--target=x86_64-w64-mingw32 --sysroot=/usr/x86_64-w64-mingw32 -I/usr/x86_64-w64-mingw32/include" \
-		-e "RUSTFLAGS=-C target-feature=+crt-static -C link-arg=-static"
+		-e LDFLAGS=-static -e "RUSTFLAGS=-C target-feature=+crt-static -C link-arg=-static"
 	cp $cache/x86_64-pc-windows-gnu/x86_64-pc-windows-gnu/release/orbot.exe $out/Orbot-Windows.exe
 fi
 if wants linux; then
