@@ -1,4 +1,4 @@
-// Orbot: mantén A, habla y escucha a Claude o a Codex. El ordenador hace el trabajo; ver mac/src/protocolo.rs.
+// Orbot: hold A, talk and listen to Claude or Codex. The computer does the work; see computer/src/protocol.rs.
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,259 +7,259 @@
 
 static PlaydateAPI* pd;
 
-// Idioma de la pantalla y de la voz. Para añadir otro: aquí, un texto más en cada T() y mac/src/idioma.rs.
-enum { INGLES, ESPANOL, JAPONES, IDIOMAS };
-static const struct { const char *codigo, *nombre; } idiomas[IDIOMAS] = { { "en", "English" }, { "es", "Español" }, { "ja", "日本語" } };
-static int idioma = INGLES;
-static const char* T(const char* es, const char* en, const char* ja) { return idioma == JAPONES ? ja : idioma == ESPANOL ? es : en; }
+// Screen and voice language. To add another: here, one more text in each T() and computer/src/language.rs.
+enum { ENGLISH, SPANISH, JAPANESE, LANGUAGES };
+static const struct { const char *code, *name; } languages[LANGUAGES] = { { "en", "English" }, { "es", "Español" }, { "ja", "日本語" } };
+static int language = ENGLISH;
+static const char* T(const char* es, const char* en, const char* ja) { return language == JAPANESE ? ja : language == SPANISH ? es : en; }
 
-// ---------- Colas de audio (un hilo escribe y otro lee) ----------
+// ---------- Audio queues (one thread writes and another reads) ----------
 
-typedef struct { uint8_t* datos; uint32_t tam; volatile uint32_t ent, sal; } Cola; // tam: potencia de 2
-#define BARRERA() __sync_synchronize()
-static uint32_t cola_usado(Cola* c) { return c->ent - c->sal; }
-static uint32_t cola_libre(Cola* c) { return c->tam - cola_usado(c); }
-static void cola_meter(Cola* c, uint8_t b) { c->datos[c->ent & (c->tam - 1)] = b; BARRERA(); c->ent++; }
-static uint8_t cola_sacar(Cola* c) { uint8_t b = c->datos[c->sal & (c->tam - 1)]; BARRERA(); c->sal++; return b; }
+typedef struct { uint8_t* data; uint32_t size; volatile uint32_t in, out; } Queue; // size: power of 2
+#define BARRIER() __sync_synchronize()
+static uint32_t queue_used(Queue* c) { return c->in - c->out; }
+static uint32_t queue_free(Queue* c) { return c->size - queue_used(c); }
+static void queue_put(Queue* c, uint8_t b) { c->data[c->in & (c->size - 1)] = b; BARRIER(); c->in++; }
+static uint8_t queue_get(Queue* c) { uint8_t b = c->data[c->out & (c->size - 1)]; BARRIER(); c->out++; return b; }
 
-static uint8_t mic_mem[1 << 16], voz_mem[1 << 20]; // ~4,5 s de subida y ~47 s de respuesta
-static Cola mic = { mic_mem, sizeof mic_mem, 0, 0 }, voz = { voz_mem, sizeof voz_mem, 0, 0 };
+static uint8_t mic_mem[1 << 16], voice_mem[1 << 20]; // ~4.5 s of upload and ~47 s of answer
+static Queue mic = { mic_mem, sizeof mic_mem, 0, 0 }, voice = { voice_mem, sizeof voice_mem, 0, 0 };
 
-static uint8_t a_mulaw(int s) {
-	int signo = s < 0 ? 0x80 : 0, e = 7;
+static uint8_t to_mulaw(int s) {
+	int sign = s < 0 ? 0x80 : 0, e = 7;
 	if (s < 0) s = -s;
 	if (s > 32635) s = 32635;
 	s += 132;
 	for (int m = 0x4000; e > 0 && !(s & m); m >>= 1) e--;
-	return ~(signo | (e << 4) | ((s >> (e + 3)) & 0x0f));
+	return ~(sign | (e << 4) | ((s >> (e + 3)) & 0x0f));
 }
-static int de_mulaw(uint8_t u) {
+static int from_mulaw(uint8_t u) {
 	u = ~u;
 	int v = ((((u & 0x0f) << 3) + 132) << ((u >> 4) & 7)) - 132;
 	return u & 0x80 ? -v : v;
 }
 
-static volatile float nivel_mic, nivel_voz;
-static volatile int grabando, sonando, fin_voz, vaciar;
+static volatile float mic_level, voice_level;
+static volatile int recording, playing, voice_ended, flush;
 
-static int al_micro(void* ctx, int16_t* d, int n) { // 44100 → 14700 Hz
-	static int suma, fase;
-	if (!grabando) return 1;
+static int on_mic(void* ctx, int16_t* d, int n) { // 44100 → 14700 Hz
+	static int sum, phase;
+	if (!recording) return 1;
 	int total = 0;
 	for (int i = 0; i < n; i++) {
 		total += abs(d[i]);
-		suma += d[i];
-		if (++fase == 3) { if (cola_libre(&mic)) cola_meter(&mic, a_mulaw(suma / 3)); suma = fase = 0; }
+		sum += d[i];
+		if (++phase == 3) { if (queue_free(&mic)) queue_put(&mic, to_mulaw(sum / 3)); sum = phase = 0; }
 	}
-	if (n) nivel_mic = total / (n * 32768.0f);
+	if (n) mic_level = total / (n * 32768.0f);
 	return 1;
 }
 
-static int al_altavoz(void* ctx, int16_t* izq, int16_t* der, int n) { // 22050 → 44100 Hz
-	static int previa;
-	if (vaciar) { voz.sal = voz.ent; sonando = previa = 0; vaciar = 0; }
-	if (!sonando) {
-		uint32_t hay = cola_usado(&voz);
-		if (hay >= 5500 || (fin_voz && hay)) sonando = 1;
-		else { nivel_voz = 0; return 0; }
+static int on_speaker(void* ctx, int16_t* left, int16_t* right, int n) { // 22050 → 44100 Hz
+	static int prev;
+	if (flush) { voice.out = voice.in; playing = prev = 0; flush = 0; }
+	if (!playing) {
+		uint32_t available = queue_used(&voice);
+		if (available >= 5500 || (voice_ended && available)) playing = 1;
+		else { voice_level = 0; return 0; }
 	}
 	int total = 0;
 	for (int i = 0; i < n; i += 2) {
 		int m = 0;
-		if (cola_usado(&voz)) m = de_mulaw(cola_sacar(&voz)); else sonando = 0;
-		izq[i] = (previa + m) / 2;
-		if (i + 1 < n) izq[i + 1] = m;
-		previa = m;
+		if (queue_used(&voice)) m = from_mulaw(queue_get(&voice)); else playing = 0;
+		left[i] = (prev + m) / 2;
+		if (i + 1 < n) left[i + 1] = m;
+		prev = m;
 		total += abs(m);
 	}
-	if (n) nivel_voz = total * 2 / (n * 32768.0f);
+	if (n) voice_level = total * 2 / (n * 32768.0f);
 	return 1;
 }
 
-// ---------- Estado ----------
+// ---------- State ----------
 
-typedef enum { CONECTANDO, EMPAREJAR, LISTA, ESCUCHA, PIENSA, HABLA } Estado;
-static Estado estado = CONECTANDO;
-static char aviso[128] = "", codigo[16] = "", ficha[40] = "", servidor[64] = "", sala[33] = ""; // sala: la del ordenador emparejado
-static int puerto = 80, ignorar = 0, desde = 0;
+typedef enum { CONNECTING, PAIRING, READY, LISTENING, THINKING, SPEAKING } State;
+static State state = CONNECTING;
+static char notice[128] = "", code[16] = "", token[40] = "", server[64] = "", room[33] = ""; // room: the one of the paired computer
+static int port = 80, ignoring = 0, since = 0;
 
-static int ahora(void) { return (int)pd->system->getCurrentTimeMilliseconds(); }
-static void pasar_a(Estado e) { estado = e; desde = ahora(); }
-static void avisar_n(const char* t, int n) {
-	if (n > (int)sizeof aviso - 1) for (n = sizeof aviso - 1; n && (t[n] & 0xc0) == 0x80; n--); // sin partir una letra
-	memcpy(aviso, t, n);
-	aviso[n] = 0;
+static int now(void) { return (int)pd->system->getCurrentTimeMilliseconds(); }
+static void set_state(State e) { state = e; since = now(); }
+static void notify_n(const char* t, int n) {
+	if (n > (int)sizeof notice - 1) for (n = sizeof notice - 1; n && (t[n] & 0xc0) == 0x80; n--); // without splitting a character
+	memcpy(notice, t, n);
+	notice[n] = 0;
 }
-static void avisar(const char* t) { avisar_n(t, (int)strlen(t)); }
+static void notify(const char* t) { notify_n(t, (int)strlen(t)); }
 
-// ---------- Charla: texto partido en líneas según llega, para medir y dibujar solo lo necesario ----------
+// ---------- Chat: text split into lines as it arrives, to measure and draw only what is needed ----------
 
-enum { TU, IA };
-#define ANCHO_TEXTO 286
-#define ALTO_LINEA 22
-#define MARGEN 6     // entre el borde de la burbuja y su texto
-#define SEPARACION 8 // entre burbujas
-#define ALTO_VISTA 210
-typedef struct { uint16_t ini; uint8_t n; uint16_t ancho; int y; } Linea;
-typedef struct { uint16_t linea, ancho; uint8_t de; } Mensaje; // linea: la primera
-static char charla[24000];
-static Linea lineas[1200];
-static Mensaje mensajes[200];
-static int charla_n, lineas_n, mensajes_n, alto, sucio = 1, turno_nuevo = 1;
-static int seguir = 1; // abajo del todo: la vista acompaña al texto nuevo
-static float bajada;
-static LCDFont *fuente, *fuente_grande, *fuente_chica;
+enum { YOU, AI };
+#define TEXT_WIDTH 286
+#define LINE_HEIGHT 22
+#define MARGIN 6     // between the bubble's edge and its text
+#define GAP 8 // between bubbles
+#define VIEW_HEIGHT 210
+typedef struct { uint16_t start; uint8_t n; uint16_t width; int y; } Line;
+typedef struct { uint16_t line, width; uint8_t who; } Message; // line: the first one
+static char chat[24000];
+static Line lines[1200];
+static Message messages[200];
+static int chat_n, lines_n, messages_n, height, dirty = 1, new_turn = 1;
+static int follow = 1; // at the very bottom: the view follows the new text
+static float scroll;
+static LCDFont *font, *font_large, *font_small;
 
-static int medir(const char* t, int n) { return pd->graphics->getTextWidth(fuente, t, n, kUTF8Encoding, 0); }
-static void vaciar_charla(void) { charla_n = lineas_n = mensajes_n = alto = 0; bajada = 0; seguir = sucio = turno_nuevo = 1; }
+static int measure(const char* t, int n) { return pd->graphics->getTextWidth(font, t, n, kUTF8Encoding, 0); }
+static void clear_chat(void) { chat_n = lines_n = messages_n = height = 0; scroll = 0; follow = dirty = new_turn = 1; }
 
-static void olvidar_antiguos(void) { // la mitad más vieja, por mensajes enteros
+static void drop_oldest(void) { // the oldest half, in whole messages
 	int k = 1;
-	while (k < mensajes_n - 1 && lineas[mensajes[k].linea].ini < charla_n / 2 && mensajes[k].linea < lineas_n / 2) k++;
-	if (mensajes_n < 2) { vaciar_charla(); return; }
-	int l = mensajes[k].linea, c = lineas[l].ini, y = lineas[l].y - MARGEN;
-	memmove(charla, charla + c, charla_n - c);
-	memmove(lineas, lineas + l, (lineas_n - l) * sizeof *lineas);
-	memmove(mensajes, mensajes + k, (mensajes_n - k) * sizeof *mensajes);
-	charla_n -= c; lineas_n -= l; mensajes_n -= k; alto -= y; bajada -= y;
-	for (int i = 0; i < lineas_n; i++) { lineas[i].ini -= c; lineas[i].y -= y; }
-	for (int i = 0; i < mensajes_n; i++) mensajes[i].linea -= l;
+	while (k < messages_n - 1 && lines[messages[k].line].start < chat_n / 2 && messages[k].line < lines_n / 2) k++;
+	if (messages_n < 2) { clear_chat(); return; }
+	int l = messages[k].line, c = lines[l].start, y = lines[l].y - MARGIN;
+	memmove(chat, chat + c, chat_n - c);
+	memmove(lines, lines + l, (lines_n - l) * sizeof *lines);
+	memmove(messages, messages + k, (messages_n - k) * sizeof *messages);
+	chat_n -= c; lines_n -= l; messages_n -= k; height -= y; scroll -= y;
+	for (int i = 0; i < lines_n; i++) { lines[i].start -= c; lines[i].y -= y; }
+	for (int i = 0; i < messages_n; i++) messages[i].line -= l;
 }
 
-static int letra(int i) { // código Unicode de la letra que empieza en i
-	const uint8_t* c = (const uint8_t*)charla + i;
-	return i + 2 < charla_n && *c >= 0xe0 && *c < 0xf0 ? (c[0] & 15) << 12 | (c[1] & 63) << 6 | (c[2] & 63) : *c;
+static int char_at(int i) { // Unicode code of the character starting at i
+	const uint8_t* c = (const uint8_t*)chat + i;
+	return i + 2 < chat_n && *c >= 0xe0 && *c < 0xf0 ? (c[0] & 15) << 12 | (c[1] & 63) << 6 | (c[2] & 63) : *c;
 }
-static int pegada(int u) { // signos japoneses que no pueden empezar línea
-	static const uint16_t signos[] = { 0x3001, 0x3002, 0xff0c, 0xff0e, 0x30fb, 0xff1a, 0xff1b, 0xff1f, 0xff01, 0x30fc, 0x3005, 0x300d, 0x300f, 0x3011, 0x3015, 0x3009, 0x300b, 0xff09, 0xff3d, 0xff5d, 0xff5e, 0x301c,
+static int cannot_start(int u) { // Japanese marks that can't start a line
+	static const uint16_t signs[] = { 0x3001, 0x3002, 0xff0c, 0xff0e, 0x30fb, 0xff1a, 0xff1b, 0xff1f, 0xff01, 0x30fc, 0x3005, 0x300d, 0x300f, 0x3011, 0x3015, 0x3009, 0x300b, 0xff09, 0xff3d, 0xff5d, 0xff5e, 0x301c,
 		0x3041, 0x3043, 0x3045, 0x3047, 0x3049, 0x3063, 0x3083, 0x3085, 0x3087, 0x30a1, 0x30a3, 0x30a5, 0x30a7, 0x30a9, 0x30c3, 0x30e3, 0x30e5, 0x30e7 };
-	for (int i = 0; i < (int)(sizeof signos / sizeof *signos); i++) if (signos[i] == u) return 1;
+	for (int i = 0; i < (int)(sizeof signs / sizeof *signs); i++) if (signs[i] == u) return 1;
 	return 0;
 }
-static int que_abre(int u) { return u == 0x300c || u == 0x300e || u == 0x3010 || u == 0xff08; }
+static int opens(int u) { return u == 0x300c || u == 0x300e || u == 0x3010 || u == 0xff08; }
 
-static int trozo(int q) { // dónde acaba lo que no se puede partir: una palabra o, en japonés, una letra
-	while (q < charla_n && charla[q] == ' ') q++;
-	if (letra(q) < 0x2e80) while (q < charla_n && charla[q] != ' ' && charla[q] != '\n' && letra(q) < 0x2e80) q++;
-	else { while (que_abre(letra(q))) q += 3; if (letra(q) >= 0x2e80) q += 3; }
-	while (q < charla_n && pegada(letra(q))) q += 3;
-	return q < charla_n ? q : charla_n;
+static int chunk_end(int q) { // where the unbreakable part ends: a word or, in Japanese, a character
+	while (q < chat_n && chat[q] == ' ') q++;
+	if (char_at(q) < 0x2e80) while (q < chat_n && chat[q] != ' ' && chat[q] != '\n' && char_at(q) < 0x2e80) q++;
+	else { while (opens(char_at(q))) q += 3; if (char_at(q) >= 0x2e80) q += 3; }
+	while (q < chat_n && cannot_start(char_at(q))) q += 3;
+	return q < chat_n ? q : chat_n;
 }
 
-static void partir(void) { // rehace la última línea y las que hagan falta detrás
-	Mensaje* m = &mensajes[mensajes_n - 1];
-	for (int p = lineas[lineas_n - 1].ini;;) {
-		Linea* l = &lineas[lineas_n - 1];
-		int fin = p, ancho = 0;
-		while (fin < charla_n && charla[fin] != '\n') {
-			int q = trozo(fin);
-			int a = q - p < 250 ? medir(charla + p, q - p) : 9999;
-			if (a > ANCHO_TEXTO) {
-				if (fin > p) break;
-				for (q = p, ancho = 0; q < charla_n; ) { // palabra más larga que la línea
+static void wrap(void) { // redoes the last line and as many as needed after it
+	Message* m = &messages[messages_n - 1];
+	for (int p = lines[lines_n - 1].start;;) {
+		Line* l = &lines[lines_n - 1];
+		int end = p, width = 0;
+		while (end < chat_n && chat[end] != '\n') {
+			int q = chunk_end(end);
+			int a = q - p < 250 ? measure(chat + p, q - p) : 9999;
+			if (a > TEXT_WIDTH) {
+				if (end > p) break;
+				for (q = p, width = 0; q < chat_n; ) { // word longer than the line
 					int k = q + 1;
-					while (k < charla_n && (charla[k] & 0xc0) == 0x80) k++;
-					a = medir(charla + p, k - p);
-					if (a > ANCHO_TEXTO) break;
-					q = k; ancho = a;
+					while (k < chat_n && (chat[k] & 0xc0) == 0x80) k++;
+					a = measure(chat + p, k - p);
+					if (a > TEXT_WIDTH) break;
+					q = k; width = a;
 				}
-				fin = q;
+				end = q;
 				break;
 			}
-			fin = q; ancho = a;
+			end = q; width = a;
 		}
-		l->ini = p; l->n = fin - p; l->ancho = ancho;
-		if (ancho > m->ancho) m->ancho = ancho;
-		if (fin >= charla_n) break;
-		if (charla[fin] == '\n') fin++;
-		else while (fin < charla_n && charla[fin] == ' ') fin++;
-		if (lineas_n == (int)(sizeof lineas / sizeof *lineas)) { charla_n = l->ini + l->n; break; }
-		lineas[lineas_n] = (Linea) { fin, 0, 0, l->y + ALTO_LINEA };
-		lineas_n++;
-		p = fin;
+		l->start = p; l->n = end - p; l->width = width;
+		if (width > m->width) m->width = width;
+		if (end >= chat_n) break;
+		if (chat[end] == '\n') end++;
+		else while (end < chat_n && chat[end] == ' ') end++;
+		if (lines_n == (int)(sizeof lines / sizeof *lines)) { chat_n = l->start + l->n; break; }
+		lines[lines_n] = (Line) { end, 0, 0, l->y + LINE_HEIGHT };
+		lines_n++;
+		p = end;
 	}
-	alto = lineas[lineas_n - 1].y + ALTO_LINEA + MARGEN;
+	height = lines[lines_n - 1].y + LINE_HEIGHT + MARGIN;
 }
 
-static void anotar(int de, const char* t, int n) {
-	int nuevo = !mensajes_n || mensajes[mensajes_n - 1].de != de || (de == TU && turno_nuevo);
-	if (de == TU) turno_nuevo = 0;
-	if (nuevo) while (n && (*t == '\n' || *t == ' ')) { t++; n--; }
+static void add_text(int who, const char* t, int n) {
+	int fresh = !messages_n || messages[messages_n - 1].who != who || (who == YOU && new_turn);
+	if (who == YOU) new_turn = 0;
+	if (fresh) while (n && (*t == '\n' || *t == ' ')) { t++; n--; }
 	if (!n) return;
-	if (charla_n + n >= (int)sizeof charla || lineas_n + n / 8 + 40 > (int)(sizeof lineas / sizeof *lineas) || mensajes_n == (int)(sizeof mensajes / sizeof *mensajes)) {
-		olvidar_antiguos();
-		if (!mensajes_n) nuevo = 1;
+	if (chat_n + n >= (int)sizeof chat || lines_n + n / 8 + 40 > (int)(sizeof lines / sizeof *lines) || messages_n == (int)(sizeof messages / sizeof *messages)) {
+		drop_oldest();
+		if (!messages_n) fresh = 1;
 	}
-	if (nuevo) {
-		mensajes[mensajes_n++] = (Mensaje) { lineas_n, 0, de };
-		lineas[lineas_n++] = (Linea) { charla_n, 0, 0, (alto ? alto + SEPARACION : 0) + MARGEN };
+	if (fresh) {
+		messages[messages_n++] = (Message) { lines_n, 0, who };
+		lines[lines_n++] = (Line) { chat_n, 0, 0, (height ? height + GAP : 0) + MARGIN };
 	}
-	memcpy(charla + charla_n, t, n);
-	charla_n += n;
-	partir();
-	sucio = 1;
+	memcpy(chat + chat_n, t, n);
+	chat_n += n;
+	wrap();
+	dirty = 1;
 }
 
-// ---------- Historial; ver mac/src/historial.rs ----------
+// ---------- History; see computer/src/history.rs ----------
 
-typedef struct { char motor, id[40], cuando[12], carpeta[28], titulo[76]; } Guardada;
-static Guardada guardadas[30];
-static char motores[4] = ""; // 'c' Claude, 'x' Codex
-static char motor = 'c';
-static int guardadas_n, cargando, historial, elegida, confirmar;
-static const char* nombre(char m) { return m == 'x' ? "Codex" : "Claude"; }
+typedef struct { char engine, id[40], when[12], folder[28], title[76]; } Saved;
+static Saved saved[30];
+static char engines[4] = ""; // 'c' Claude, 'x' Codex
+static char engine = 'c';
+static int saved_n, loading, history, selected, confirming;
+static const char* name(char m) { return m == 'x' ? "Codex" : "Claude"; }
 
-static void guardar_entrada(const char* d, int n) {
-	if (n < 2 || guardadas_n == (int)(sizeof guardadas / sizeof *guardadas)) return;
-	Guardada* g = &guardadas[guardadas_n];
-	struct { char* en; int max; } campos[] = { { g->id, sizeof g->id }, { g->cuando, sizeof g->cuando }, { g->carpeta, sizeof g->carpeta }, { g->titulo, sizeof g->titulo } };
-	g->motor = d[0];
+static void add_entry(const char* d, int n) {
+	if (n < 2 || saved_n == (int)(sizeof saved / sizeof *saved)) return;
+	Saved* g = &saved[saved_n];
+	struct { char* to; int max; } fields[] = { { g->id, sizeof g->id }, { g->when, sizeof g->when }, { g->folder, sizeof g->folder }, { g->title, sizeof g->title } };
+	g->engine = d[0];
 	int p = 1;
 	for (int i = 0; i < 4; i++) {
 		int k = 0;
 		while (p + k < n && d[p + k]) k++;
-		if (p + k >= n || k >= campos[i].max) return; // no cabe o no está entera
-		memcpy(campos[i].en, d + p, k + 1);
+		if (p + k >= n || k >= fields[i].max) return; // doesn't fit or isn't complete
+		memcpy(fields[i].to, d + p, k + 1);
 		p += k + 1;
 	}
-	guardadas_n++;
-	sucio = 1;
+	saved_n++;
+	dirty = 1;
 }
 
-// ---------- Red: WebSocket con cifrado propio; ver mac/src/cifra.rs ----------
+// ---------- Network: WebSocket with our own encryption; see computer/src/cipher.rs ----------
 
-static TCPConnection* con;
-static enum { RED_PERMISO, RED_ESPERA_PERMISO, RED_LIBRE, RED_ABRIENDO, RED_SALUDO, RED_ABIERTA, RED_ROTA, RED_PAUSA, RED_NEGADA, RED_DIAG } red = RED_PERMISO;
-static int reintento;
+static TCPConnection* conn;
+static enum { NETWORK_PERMISSION, NETWORK_ASKING, NETWORK_IDLE, NETWORK_OPENING, NETWORK_HANDSHAKE, NETWORK_OPEN, NETWORK_BROKEN, NETWORK_PAUSED, NETWORK_DENIED, NETWORK_DIAG } net = NETWORK_PERMISSION;
+static int retry_at;
 static uint8_t tx[1 << 16], rx[8192];
-static int tx_n, rx_n, ultimo_dato, ultimo_ping;
-static volatile int cerrada;
-static char motivo[64] = ""; // por qué falló el último intento
-static uint8_t cab[14], control[125]; // cabecera y mensaje de control a medio recibir
-static char saludo[16];
-static int cab_n, control_n, resta, saludo_n, fin_saludo;
-static uint8_t clave_mac[32], semilla[32], mia[32], mia_publica[32], clave_sube[32], clave_baja[32];
-static uint8_t mensaje[4096 + 3 + 16]; // un mensaje cifrado a medio recibir
-static int mensaje_n, cifrado;
-static uint64_t subidos, bajados;
+static int tx_n, rx_n, last_data, last_ping;
+static volatile int closed;
+static char reason[64] = ""; // why the last attempt failed
+static uint8_t head[14], control[125]; // partially received header and control message
+static char greeting[16];
+static int head_n, control_n, remaining, greeting_n, greeting_end;
+static uint8_t computer_key[32], seed[32], mine[32], my_public[32], up_key[32], down_key[32];
+static uint8_t message[4096 + 3 + 16]; // a partially received encrypted message
+static int message_n, encrypted;
+static uint64_t sent, received;
 
-static void con_numero(char* en, const char* t, int numero) { // "texto" o "texto 404"; en: 64 bytes
+static void with_number(char* to, const char* t, int number) { // "text" or "text 404"; to: 64 bytes
 	char c[12];
-	int i = sizeof c - 1, v = abs(numero);
+	int i = sizeof c - 1, v = abs(number);
 	c[i] = 0;
 	while (v) { c[--i] = '0' + v % 10; v /= 10; }
-	if (numero < 0) c[--i] = '-';
-	if (numero) c[--i] = ' ';
-	en[0] = 0;
-	strncat(en, t, 48);
-	strcat(en, c + i);
+	if (number < 0) c[--i] = '-';
+	if (number) c[--i] = ' ';
+	to[0] = 0;
+	strncat(to, t, 48);
+	strcat(to, c + i);
 }
-static void fallar(const char* t, int numero) { con_numero(motivo, t, numero); red = RED_ROTA; }
+static void fail(const char* t, int number) { with_number(reason, t, number); net = NETWORK_BROKEN; }
 
-static void marco(int tipo, const uint8_t* a, int na, const uint8_t* b, int nb) { // el cliente siempre enmascara
+static void frame(int kind, const uint8_t* a, int na, const uint8_t* b, int nb) { // the client always masks
 	int n = na + nb;
-	if (tx_n + n + 8 > (int)sizeof tx) { fallar(T("La conexión va muy lenta", "The connection is too slow", "通信が遅すぎます"), 0); return; }
-	tx[tx_n++] = 0x80 | tipo;
+	if (tx_n + n + 8 > (int)sizeof tx) { fail(T("La conexión va muy lenta", "The connection is too slow", "通信が遅すぎます"), 0); return; }
+	tx[tx_n++] = 0x80 | kind;
 	if (n < 126) tx[tx_n++] = 0x80 | n;
 	else { tx[tx_n++] = 0x80 | 126; tx[tx_n++] = n >> 8; tx[tx_n++] = n & 255; }
 	uint8_t* m = tx + tx_n;
@@ -267,899 +267,900 @@ static void marco(int tipo, const uint8_t* a, int na, const uint8_t* b, int nb) 
 	for (int i = 0; i < n; i++) tx[tx_n++] = (i < na ? a[i] : b[i - na]) ^ m[i & 3];
 }
 
-static void enviar(char tipo, const void* d, int n) {
+static void send_frame(char kind, const void* d, int n) {
 	uint8_t b[600], mac[16];
-	if (red != RED_ABIERTA || !cifrado || n + 3 > (int)sizeof b) return;
-	b[0] = tipo; b[1] = n & 255; b[2] = n >> 8;
+	if (net != NETWORK_OPEN || !encrypted || n + 3 > (int)sizeof b) return;
+	b[0] = kind; b[1] = n & 255; b[2] = n >> 8;
 	if (n) memcpy(b + 3, d, n);
-	uint8_t vez[24] = { 0 };
-	memcpy(vez, &subidos, 8);
-	subidos++;
-	crypto_aead_lock(b, mac, clave_sube, vez, NULL, 0, b, n + 3);
-	marco(2, b, n + 3, mac, 16);
+	uint8_t nonce[24] = { 0 };
+	memcpy(nonce, &sent, 8);
+	sent++;
+	crypto_aead_lock(b, mac, up_key, nonce, NULL, 0, b, n + 3);
+	frame(2, b, n + 3, mac, 16);
 }
 
-// La consola no tiene generador de azar: se acumula el ruido del acelerómetro y del reloj, y lo acumulado se guarda
-// para la próxima vez. No se conecta hasta tener bastante.
-static int ruido_n;
-static void mezclar(const void* d, int n) {
+// The console has no random generator: noise from the accelerometer and the clock is accumulated, and the result is
+// saved for next time. It doesn't connect until there is enough.
+static int noise_n;
+static void mix(const void* d, int n) {
 	uint8_t t[32 + 64];
-	memcpy(t, semilla, 32);
+	memcpy(t, seed, 32);
 	memcpy(t + 32, d, n < 64 ? n : 64);
-	crypto_blake2b(semilla, 32, t, 32 + (n < 64 ? n : 64));
+	crypto_blake2b(seed, 32, t, 32 + (n < 64 ? n : 64));
 }
-static void juntar_ruido(void) {
-	static int vueltas;
-	static float previo[3];
-	if (ruido_n >= 64) return;
-	if (!vueltas++) pd->system->setPeripheralsEnabled(kAccelerometer);
-	struct { float a[3], reloj; unsigned s, ms; } m;
+static void gather_noise(void) {
+	static int rounds;
+	static float previous[3];
+	if (noise_n >= 64) return;
+	if (!rounds++) pd->system->setPeripheralsEnabled(kAccelerometer);
+	struct { float a[3], clock; unsigned s, ms; } m;
 	pd->system->getAccelerometer(&m.a[0], &m.a[1], &m.a[2]);
-	m.reloj = pd->system->getElapsedTime();
+	m.clock = pd->system->getElapsedTime();
 	m.s = pd->system->getSecondsSinceEpoch(&m.ms);
-	mezclar(&m, sizeof m);
-	if (memcmp(previo, m.a, sizeof previo)) ruido_n++;
-	memcpy(previo, m.a, sizeof previo);
-	if (vueltas > 300) ruido_n = 64; // 10 s: no dejar la consola inservible si el sensor no responde
-	if (ruido_n >= 64) pd->system->setPeripheralsEnabled(kNone);
+	mix(&m, sizeof m);
+	if (memcmp(previous, m.a, sizeof previous)) noise_n++;
+	memcpy(previous, m.a, sizeof previous);
+	if (rounds > 300) noise_n = 64; // 10 s: don't leave the console unusable if the sensor doesn't respond
+	if (noise_n >= 64) pd->system->setPeripheralsEnabled(kNone);
 }
-static void azar(uint8_t* en) {
-	struct { unsigned s, ms; float reloj; uint32_t audio; } m;
+static void random_bytes(uint8_t* to) {
+	struct { unsigned s, ms; float clock; uint32_t audio; } m;
 	m.s = pd->system->getSecondsSinceEpoch(&m.ms);
-	m.reloj = pd->system->getElapsedTime();
-	m.audio = mic.ent;
-	mezclar(&m, sizeof m);
+	m.clock = pd->system->getElapsedTime();
+	m.audio = mic.in;
+	mix(&m, sizeof m);
 	uint8_t h[64];
-	crypto_blake2b(h, 64, semilla, 32);
-	memcpy(semilla, h, 32);
-	memcpy(en, h + 32, 32);
+	crypto_blake2b(h, 64, seed, 32);
+	memcpy(seed, h, 32);
+	memcpy(to, h + 32, 32);
 	crypto_wipe(h, 64);
-	SDFile* f = pd->file->open("semilla.bin", kFileWrite);
-	if (f) { pd->file->write(f, semilla, 32); pd->file->close(f); }
+	SDFile* f = pd->file->open("seed.bin", kFileWrite);
+	if (f) { pd->file->write(f, seed, 32); pd->file->close(f); }
 }
 
-// ---------- Emparejar; ver mac/src/emparejar.rs ----------
+// ---------- Pairing; see computer/src/pairing.rs ----------
 
-static void codigo_nuevo(void) { // "482 190 735"
+static void new_code(void) { // "482 190 735"
 	uint8_t a[32];
-	azar(a);
-	for (int i = 0, j = 0; i < 9; i++) { // 24 bits por cifra: sesgo despreciable
+	random_bytes(a);
+	for (int i = 0, j = 0; i < 9; i++) { // 24 bits per digit: negligible bias
 		uint32_t v = (uint32_t)a[i * 3] << 16 | a[i * 3 + 1] << 8 | a[i * 3 + 2];
-		if (i && i % 3 == 0) codigo[j++] = ' ';
-		codigo[j++] = '0' + v % 10;
-		codigo[j] = 0;
+		if (i && i % 3 == 0) code[j++] = ' ';
+		code[j++] = '0' + v % 10;
+		code[j] = 0;
 	}
 	crypto_wipe(a, 32);
 }
-static void cifras(char* en) { for (const char* c = codigo; *c; c++) if (*c != ' ') *en++ = *c; *en = 0; }
+static void digits(char* to) { for (const char* c = code; *c; c++) if (*c != ' ') *to++ = *c; *to = 0; }
 
-static void olvidar(void) {
-	sala[0] = ficha[0] = 0;
-	pd->file->unlink("pareja.bin", 0);
+static void forget(void) {
+	room[0] = token[0] = 0;
+	pd->file->unlink("pairing.bin", 0);
 }
 
-static int probar_codigo(const uint8_t* suya) { // CPace: la misma clave solo si el código es el mismo
-	static const uint8_t cero[32];
+// "orbot-codigo" and "orbot-pareja" are part of the protocol: the computer uses the same bytes.
+static int try_code(const uint8_t* theirs) { // CPace: the same key only if the code is the same
+	static const uint8_t zero[32];
 	char c[12 + 10] = "orbot-codigo";
-	uint8_t h[64], base[32], comun[32];
-	cifras(c + 12);
+	uint8_t h[64], base[32], shared[32];
+	digits(c + 12);
 	crypto_blake2b(h, 64, (uint8_t*)c, 21);
 	crypto_elligator_map(base, h);
-	azar(mia);
-	crypto_x25519(mia_publica, mia, base);
-	crypto_x25519(comun, mia, suya);
-	crypto_wipe(mia, 32);
-	if (!crypto_verify32(comun, cero)) return 0;
+	random_bytes(mine);
+	crypto_x25519(my_public, mine, base);
+	crypto_x25519(shared, mine, theirs);
+	crypto_wipe(mine, 32);
+	if (!crypto_verify32(shared, zero)) return 0;
 	uint8_t t[12 + 96];
 	memcpy(t, "orbot-pareja", 12);
-	memcpy(t + 12, comun, 32);
-	memcpy(t + 44, suya, 32);
-	memcpy(t + 76, mia_publica, 32);
+	memcpy(t + 12, shared, 32);
+	memcpy(t + 44, theirs, 32);
+	memcpy(t + 76, my_public, 32);
 	crypto_blake2b(h, 64, t, sizeof t);
-	memcpy(clave_sube, h, 32);
-	memcpy(clave_baja, h + 32, 32);
+	memcpy(up_key, h, 32);
+	memcpy(down_key, h + 32, 32);
 	crypto_wipe(t, sizeof t);
 	crypto_wipe(h, 64);
-	crypto_wipe(comun, 32);
-	subidos = bajados = 0;
-	marco(2, mia_publica, 32, NULL, 0);
-	cifrado = 1;
-	enviar('E', NULL, 0);
+	crypto_wipe(shared, 32);
+	sent = received = 0;
+	frame(2, my_public, 32, NULL, 0);
+	encrypted = 1;
+	send_frame('E', NULL, 0);
 	return 1;
 }
 
-static void guardar_pareja(const uint8_t* d) { // clave del ordenador, sala y ficha
-	memcpy(clave_mac, d, 32);
-	memcpy(sala, d + 32, 32); sala[32] = 0;
-	memcpy(ficha, d + 64, 32); ficha[32] = 0;
-	SDFile* f = pd->file->open("pareja.bin", kFileWrite);
+static void save_pairing(const uint8_t* d) { // computer's key, room and token
+	memcpy(computer_key, d, 32);
+	memcpy(room, d + 32, 32); room[32] = 0;
+	memcpy(token, d + 64, 32); token[32] = 0;
+	SDFile* f = pd->file->open("pairing.bin", kFileWrite);
 	if (f) { pd->file->write(f, d, 96); pd->file->close(f); }
 }
 
-static void ofrecer_clave(void) {
-	azar(mia);
-	crypto_x25519_public_key(mia_publica, mia);
-	marco(2, mia_publica, 32, NULL, 0);
+static void offer_key(void) {
+	random_bytes(mine);
+	crypto_x25519_public_key(my_public, mine);
+	frame(2, my_public, 32, NULL, 0);
 }
 
-static void acordar_clave(const uint8_t* suya) {
+static void agree_key(const uint8_t* theirs) {
 	uint8_t t[6 + 32 * 5], h[64];
 	memcpy(t, "orbot1", 6);
-	crypto_x25519(t + 6, mia, clave_mac);
-	crypto_x25519(t + 38, mia, suya);
-	memcpy(t + 70, mia_publica, 32);
-	memcpy(t + 102, clave_mac, 32);
-	memcpy(t + 134, suya, 32);
+	crypto_x25519(t + 6, mine, computer_key);
+	crypto_x25519(t + 38, mine, theirs);
+	memcpy(t + 70, my_public, 32);
+	memcpy(t + 102, computer_key, 32);
+	memcpy(t + 134, theirs, 32);
 	crypto_blake2b(h, 64, t, sizeof t);
-	memcpy(clave_sube, h, 32);
-	memcpy(clave_baja, h + 32, 32);
-	crypto_wipe(mia, 32);
+	memcpy(up_key, h, 32);
+	memcpy(down_key, h + 32, 32);
+	crypto_wipe(mine, 32);
 	crypto_wipe(t, sizeof t);
 	crypto_wipe(h, 64);
-	subidos = bajados = 0;
-	cifrado = 1;
+	sent = received = 0;
+	encrypted = 1;
 }
 
-static void abrir_mensaje(void) { // el mensaje completo pasa descifrado a rx
-	int n = mensaje_n;
-	mensaje_n = 0;
-	if (!cifrado) {
-		if (n != 32) { fallar(T("Respuesta no válida", "Invalid answer", "応答が正しくありません"), 0); return; }
-		if (!sala[0]) { if (!probar_codigo(mensaje)) fallar(T("Respuesta no válida", "Invalid answer", "応答が正しくありません"), 0); return; }
-		acordar_clave(mensaje);
-		enviar('H', ficha, (int)strlen(ficha));
+static void open_message(void) { // the complete message goes decrypted to rx
+	int n = message_n;
+	message_n = 0;
+	if (!encrypted) {
+		if (n != 32) { fail(T("Respuesta no válida", "Invalid answer", "応答が正しくありません"), 0); return; }
+		if (!room[0]) { if (!try_code(message)) fail(T("Respuesta no válida", "Invalid answer", "応答が正しくありません"), 0); return; }
+		agree_key(message);
+		send_frame('H', token, (int)strlen(token));
 		return;
 	}
-	uint8_t vez[24] = { 0 };
-	memcpy(vez, &bajados, 8);
-	bajados++;
+	uint8_t nonce[24] = { 0 };
+	memcpy(nonce, &received, 8);
+	received++;
 	n -= 16;
-	if (n < 3 || crypto_aead_unlock(rx + rx_n, mensaje + n, clave_baja, vez, NULL, 0, mensaje, n)) { fallar(sala[0] ? T("La clave no coincide", "The key doesn't match", "鍵が一致しません") : T("Ese código no valía", "That code didn't work", "コードが無効でした"), 0); return; }
+	if (n < 3 || crypto_aead_unlock(rx + rx_n, message + n, down_key, nonce, NULL, 0, message, n)) { fail(room[0] ? T("La clave no coincide", "The key doesn't match", "鍵が一致しません") : T("Ese código no valía", "That code didn't work", "コードが無効でした"), 0); return; }
 	rx_n += n;
 }
 
-static void pedir(const char* t) { int n = (int)strlen(t); memcpy(tx + tx_n, t, n); tx_n += n; }
-static void saludar(void) {
-	pedir("GET ");
-	if (sala[0]) { pedir("/c/"); pedir(sala); }
-	else { char c[10]; codigo_nuevo(); cifras(c); c[4] = 0; pedir("/pc/"); pedir(c); } // las otras 5 cifras no salen de aquí
-	pedir(" HTTP/1.1\r\nHost: ");
-	pedir(servidor);
-	pedir("\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
+static void request(const char* t) { int n = (int)strlen(t); memcpy(tx + tx_n, t, n); tx_n += n; }
+static void greet(void) {
+	request("GET ");
+	if (room[0]) { request("/c/"); request(room); }
+	else { char c[10]; new_code(); digits(c); c[4] = 0; request("/pc/"); request(c); } // the other 5 digits never leave here
+	request(" HTTP/1.1\r\nHost: ");
+	request(server);
+	request("\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
 		"Sec-WebSocket-Key: T3Jib3QsIFBsYXlkYXRlIQ==\r\nUser-Agent: Orbot\r\nngrok-skip-browser-warning: 1\r\n\r\n");
 }
 
-static enum { MIC_SIN_PEDIR, MIC_PIDIENDO, MIC_SI, MIC_NO } permiso_mic = MIC_SIN_PEDIR;
-static void al_permiso_mic(bool si, void* ud) { permiso_mic = si ? MIC_SI : MIC_NO; }
-static void pedir_micro(void) { // obligatorio desde el sistema 3.1
-	if (permiso_mic != MIC_SIN_PEDIR) return;
-	permiso_mic = MIC_PIDIENDO;
-	enum accessReply r = pd->sound->requestMicAccess(T("Orbot te escucha solo mientras mantienes A.", "Orbot only listens while you hold A.", "Orbot only listens while you hold A."), al_permiso_mic, NULL);
-	if (r != kAccessAsk) permiso_mic = r == kAccessAllow ? MIC_SI : MIC_NO;
+static enum { MIC_UNASKED, MIC_ASKING, MIC_ALLOWED, MIC_DENIED } mic_permission = MIC_UNASKED;
+static void on_mic_permission(bool allowed, void* ud) { mic_permission = allowed ? MIC_ALLOWED : MIC_DENIED; }
+static void request_mic(void) { // required since system 3.1
+	if (mic_permission != MIC_UNASKED) return;
+	mic_permission = MIC_ASKING;
+	enum accessReply r = pd->sound->requestMicAccess(T("Orbot te escucha solo mientras mantienes A.", "Orbot only listens while you hold A.", "Orbot only listens while you hold A."), on_mic_permission, NULL);
+	if (r != kAccessAsk) mic_permission = r == kAccessAllow ? MIC_ALLOWED : MIC_DENIED;
 }
 
-static void parar_micro(void) {
-	if (!grabando) return;
-	grabando = 0;
-	nivel_mic = 0;
+static void stop_mic(void) {
+	if (!recording) return;
+	recording = 0;
+	mic_level = 0;
 	pd->sound->setMicCallback(NULL, NULL, kMicInputAutodetect);
 }
 
-static void al_cerrar(TCPConnection* c, PDNetErr e) { if (c == con) cerrada = 1; }
-static void al_abrir(TCPConnection* c, PDNetErr e, void* ud) {
-	if (c != con) return;
-	if (e != NET_OK) { fallar(T("Sin conexión: error", "No connection: error", "接続できません: エラー"), e); return; }
-	red = RED_SALUDO;
-	ultimo_dato = ahora();
-	saludar();
+static void on_close(TCPConnection* c, PDNetErr e) { if (c == conn) closed = 1; }
+static void on_open(TCPConnection* c, PDNetErr e, void* ud) {
+	if (c != conn) return;
+	if (e != NET_OK) { fail(T("Sin conexión: error", "No connection: error", "接続できません: エラー"), e); return; }
+	net = NETWORK_HANDSHAKE;
+	last_data = now();
+	greet();
 }
-static void al_permiso(bool si, void* ud) { red = si ? RED_LIBRE : RED_NEGADA; }
+static void on_permission(bool allowed, void* ud) { net = allowed ? NETWORK_IDLE : NETWORK_DENIED; }
 
-static int modo_texto;
-static char abierta[84]; // título de la charla que se está abriendo
-static void pedir_historial(void) { guardadas_n = 0; cargando = 1; enviar('L', NULL, 0); }
+static int text_mode;
+static char opened[84]; // title of the chat being opened
+static void request_history(void) { saved_n = 0; loading = 1; send_frame('L', NULL, 0); }
 
-static void recibir(char tipo, const char* d, int n) {
-	if (tipo == 'C') { if (ignorar) ignorar--; return; }
-	if (ignorar) return; // restos de un turno cancelado
-	switch (tipo) {
+static void receive(char kind, const char* d, int n) {
+	if (kind == 'C') { if (ignoring) ignoring--; return; }
+	if (ignoring) return; // leftovers from a cancelled turn
+	switch (kind) {
 		case 'O':
-			motivo[0] = 0;
-			motores[0] = 0;
-			strncat(motores, d, n < 3 ? n : 3);
-			if (motores[0]) motor = motores[0];
-			enviar('I', idiomas[idioma].codigo, 2);
-			vaciar_charla(); // si se retoma la de antes, llega ahora
-			avisar("");
-			pasar_a(LISTA);
-			pedir_micro();
-			if (historial) pedir_historial();
+			reason[0] = 0;
+			engines[0] = 0;
+			strncat(engines, d, n < 3 ? n : 3);
+			if (engines[0]) engine = engines[0];
+			send_frame('I', languages[language].code, 2);
+			clear_chat(); // if the previous one is resumed, it arrives now
+			notify("");
+			set_state(READY);
+			request_mic();
+			if (history) request_history();
 			break;
-		case 'I': guardar_entrada(d, n); break;
-		case 'J': cargando = 0; sucio = 1; break;
-		case 'B': vaciar_charla(); if (n) motor = d[0]; break;
-		case 'Y': // en modo texto ya se ve cuál es
-			turno_nuevo = 1;
-			avisar(modo_texto ? "" : abierta);
-			abierta[0] = 0;
-			desde = ahora();
+		case 'I': add_entry(d, n); break;
+		case 'J': loading = 0; dirty = 1; break;
+		case 'B': clear_chat(); if (n) engine = d[0]; break;
+		case 'Y': // in text mode you can already see which one it is
+			new_turn = 1;
+			notify(text_mode ? "" : opened);
+			opened[0] = 0;
+			since = now();
 			break;
-		case 'G': // el ordenador cierra al recibir la respuesta y se vuelve a entrar, ya por su sala
-			if (n != 96 || sala[0]) break;
-			enviar('O', NULL, 0);
-			guardar_pareja((const uint8_t*)d);
+		case 'G': // the computer closes on receiving the answer and we come back in, now through its room
+			if (n != 96 || room[0]) break;
+			send_frame('O', NULL, 0);
+			save_pairing((const uint8_t*)d);
 			break;
-		case 'U': olvidar(); red = RED_ROTA; break;
-		case 'T': anotar(TU, d, n); break;
-		case 'D': anotar(IA, d, n); if (estado == PIENSA) desde = ahora(); break;
-		case 'W': if (estado == PIENSA) desde = ahora(); avisar_n(d, n); break;
-		case 'P': for (int i = 0; i < n; i++) cola_meter(&voz, (uint8_t)d[i]); break;
-		case 'F': fin_voz = 1; break;
-		case 'R': avisar_n(d, n); vaciar = 1; pasar_a(LISTA); break;
+		case 'U': forget(); net = NETWORK_BROKEN; break;
+		case 'T': add_text(YOU, d, n); break;
+		case 'D': add_text(AI, d, n); if (state == THINKING) since = now(); break;
+		case 'W': if (state == THINKING) since = now(); notify_n(d, n); break;
+		case 'P': for (int i = 0; i < n; i++) queue_put(&voice, (uint8_t)d[i]); break;
+		case 'F': voice_ended = 1; break;
+		case 'R': notify_n(d, n); flush = 1; set_state(READY); break;
 	}
 }
 
-static void leer_tramas(void) {
+static void read_frames(void) {
 	int p = 0;
 	while (rx_n - p >= 3) {
 		int n = rx[p + 1] | rx[p + 2] << 8;
-		if (n + 3 > (int)sizeof rx) { red = RED_ROTA; return; }
+		if (n + 3 > (int)sizeof rx) { net = NETWORK_BROKEN; return; }
 		if (rx_n - p < n + 3) break;
-		if (rx[p] == 'P' && !ignorar && (int)cola_libre(&voz) < n) break; // el Mac espera a que haya sitio
-		recibir((char)rx[p], (char*)rx + p + 3, n);
+		if (rx[p] == 'P' && !ignoring && (int)queue_free(&voice) < n) break; // the computer waits until there is room
+		receive((char)rx[p], (char*)rx + p + 3, n);
 		p += n + 3;
 	}
 	if (p) { memmove(rx, rx + p, rx_n - p); rx_n -= p; }
 }
 
-static void desempaquetar(const uint8_t* d, int n) { // bytes de la red → saludo HTTP, cabeceras y datos
-	for (int i = 0; i < n && (red == RED_SALUDO || red == RED_ABIERTA); ) {
-		if (red == RED_SALUDO) {
+static void unpack(const uint8_t* d, int n) { // network bytes → HTTP greeting, headers and data
+	for (int i = 0; i < n && (net == NETWORK_HANDSHAKE || net == NETWORK_OPEN); ) {
+		if (net == NETWORK_HANDSHAKE) {
 			uint8_t b = d[i++];
-			if (saludo_n < 15) saludo[saludo_n++] = b;
-			fin_saludo = b == "\r\n\r\n"[fin_saludo] ? fin_saludo + 1 : b == '\r';
-			if (fin_saludo < 4) continue;
-			int codigo_http = saludo_n > 12 ? atoi(saludo + 9) : 0;
-			if (codigo_http == 101) { red = RED_ABIERTA; ultimo_ping = ahora(); if (sala[0]) ofrecer_clave(); else { motivo[0] = 0; pasar_a(EMPAREJAR); } }
-			else if (codigo_http == 404) fallar(T("Abre Orbot en tu ordenador", "Open Orbot on your computer", "PCでOrbotを開いてください"), 0);
-			else if (codigo_http == 409) fallar(T("Buscando otro código", "Getting another code", "別のコードを取得中"), 0);
-			else if (codigo_http == 429) fallar(T("Demasiados intentos", "Too many attempts", "試行回数が多すぎます"), 0);
-			else fallar(T("El puente responde", "The bridge answered", "ブリッジの応答:"), codigo_http);
-		} else if (!resta) {
-			cab[cab_n++] = d[i++];
-			if (cab_n < 2) continue;
-			int largo = cab[1] & 127, extra = largo == 126 ? 2 : 0;
-			if (largo == 127 || cab[1] & 128 || ((cab[0] & 8) && largo > 125)) { fallar(T("Respuesta no válida", "Invalid answer", "応答が正しくありません"), 0); return; }
-			if (cab_n < 2 + extra) continue;
-			resta = extra ? cab[2] << 8 | cab[3] : largo;
-			cab_n = control_n = 0;
-			if ((cab[0] & 15) == 8) { cerrada = 1; return; } // lo recibido antes se lee igualmente
-			if (!resta && (cab[0] & 15) == 9) marco(10, NULL, 0, NULL, 0);
-			if (!resta && cab[0] & 128 && !(cab[0] & 8)) abrir_mensaje();
+			if (greeting_n < 15) greeting[greeting_n++] = b;
+			greeting_end = b == "\r\n\r\n"[greeting_end] ? greeting_end + 1 : b == '\r';
+			if (greeting_end < 4) continue;
+			int http_status = greeting_n > 12 ? atoi(greeting + 9) : 0;
+			if (http_status == 101) { net = NETWORK_OPEN; last_ping = now(); if (room[0]) offer_key(); else { reason[0] = 0; set_state(PAIRING); } }
+			else if (http_status == 404) fail(T("Abre Orbot en tu ordenador", "Open Orbot on your computer", "PCでOrbotを開いてください"), 0);
+			else if (http_status == 409) fail(T("Buscando otro código", "Getting another code", "別のコードを取得中"), 0);
+			else if (http_status == 429) fail(T("Demasiados intentos", "Too many attempts", "試行回数が多すぎます"), 0);
+			else fail(T("El puente responde", "The bridge answered", "ブリッジの応答:"), http_status);
+		} else if (!remaining) {
+			head[head_n++] = d[i++];
+			if (head_n < 2) continue;
+			int length = head[1] & 127, extra = length == 126 ? 2 : 0;
+			if (length == 127 || head[1] & 128 || ((head[0] & 8) && length > 125)) { fail(T("Respuesta no válida", "Invalid answer", "応答が正しくありません"), 0); return; }
+			if (head_n < 2 + extra) continue;
+			remaining = extra ? head[2] << 8 | head[3] : length;
+			head_n = control_n = 0;
+			if ((head[0] & 15) == 8) { closed = 1; return; } // what was received before is still read
+			if (!remaining && (head[0] & 15) == 9) frame(10, NULL, 0, NULL, 0);
+			if (!remaining && head[0] & 128 && !(head[0] & 8)) open_message();
 		} else {
-			int k = resta < n - i ? resta : n - i;
-			if (cab[0] & 8) { memcpy(control + control_n, d + i, k); control_n += k; }
-			else if (mensaje_n + k > (int)sizeof mensaje) { fallar(T("Respuesta no válida", "Invalid answer", "応答が正しくありません"), 0); return; }
-			else { memcpy(mensaje + mensaje_n, d + i, k); mensaje_n += k; }
+			int k = remaining < n - i ? remaining : n - i;
+			if (head[0] & 8) { memcpy(control + control_n, d + i, k); control_n += k; }
+			else if (message_n + k > (int)sizeof message) { fail(T("Respuesta no válida", "Invalid answer", "応答が正しくありません"), 0); return; }
+			else { memcpy(message + message_n, d + i, k); message_n += k; }
 			i += k;
-			resta -= k;
-			if (!resta && (cab[0] & 15) == 9) marco(10, control, control_n, NULL, 0);
-			if (!resta && cab[0] & 128 && !(cab[0] & 8)) abrir_mensaje();
+			remaining -= k;
+			if (!remaining && (head[0] & 15) == 9) frame(10, control, control_n, NULL, 0);
+			if (!remaining && head[0] & 128 && !(head[0] & 8)) open_message();
 		}
 	}
 }
 
-// ---------- Diagnóstico: prueba cada tramo por separado ----------
+// ---------- Diagnosis: checks each leg separately ----------
 
-enum { D_PENDIENTE = 1, D_PROBANDO, D_NEGADO, D_TARDE, D_VACIO }; // 0 va bien; negativo, error de la consola
-static struct { const char *nombre, *servidor; int puerto, tls, res, ms; } prueba[] = {
+enum { D_PENDING = 1, D_TRYING, D_DENIED, D_TIMEOUT, D_EMPTY }; // 0 is fine; negative, an error from the console
+static struct { const char *name, *server; int port, tls, result, ms; } checks[] = {
 	{ "play.date", "play.date", 443, 1 },
-	{ "Orbot", servidor, 80, 0 },
+	{ "Orbot", server, 80, 0 },
 };
-#define PRUEBAS ((int)(sizeof prueba / sizeof *prueba))
-static int diag_pedido, diag_i, diag_fase, diag_desde;
-static volatile int diag_permiso, diag_res;
+#define CHECKS ((int)(sizeof checks / sizeof *checks))
+static int diag_requested, diag_i, diag_phase, diag_since;
+static volatile int diag_permission, diag_result;
 static TCPConnection* diag_tcp;
 
-static void diag_acceso(bool si, void* ud) { diag_permiso = si ? 1 : -1; }
-static void diag_abierta(TCPConnection* c, PDNetErr e, void* ud) { if (c == diag_tcp && diag_res == D_PROBANDO) diag_res = e; }
-static void diag_empezar(void) {
-	for (int i = 0; i < PRUEBAS; i++) prueba[i].res = D_PENDIENTE;
-	diag_pedido = diag_i = diag_fase = 0;
-	red = RED_DIAG;
+static void diag_on_access(bool allowed, void* ud) { diag_permission = allowed ? 1 : -1; }
+static void diag_on_open(TCPConnection* c, PDNetErr e, void* ud) { if (c == diag_tcp && diag_result == D_TRYING) diag_result = e; }
+static void diag_start(void) {
+	for (int i = 0; i < CHECKS; i++) checks[i].result = D_PENDING;
+	diag_requested = diag_i = diag_phase = 0;
+	net = NETWORK_DIAG;
 }
 
-static void diagnosticar(void) {
+static void diagnose(void) {
 	const struct playdate_tcp* tcp = pd->network->tcp;
-	if (diag_i >= PRUEBAS) return;
-	const char* s = prueba[diag_i].servidor;
-	int p = prueba[diag_i].puerto, t = prueba[diag_i].tls;
-	if (diag_fase == 0) {
-		const char* para = T("Comprobar por qué Orbot no conecta.", "Check why Orbot can't connect.", "Check why Orbot can't connect.");
-		prueba[diag_i].res = diag_res = D_PROBANDO;
-		diag_permiso = 0;
-		diag_fase = 1;
-		enum accessReply r = tcp->requestAccess(s, p, t, para, diag_acceso, NULL);
-		if (r != kAccessAsk) diag_permiso = r == kAccessAllow ? 1 : -1;
-	} else if (diag_fase == 1 && diag_permiso) {
-		diag_desde = ahora();
-		diag_fase = 2;
-		if (diag_permiso < 0) diag_res = D_NEGADO;
+	if (diag_i >= CHECKS) return;
+	const char* s = checks[diag_i].server;
+	int p = checks[diag_i].port, t = checks[diag_i].tls;
+	if (diag_phase == 0) {
+		const char* purpose = T("Comprobar por qué Orbot no conecta.", "Check why Orbot can't connect.", "Check why Orbot can't connect.");
+		checks[diag_i].result = diag_result = D_TRYING;
+		diag_permission = 0;
+		diag_phase = 1;
+		enum accessReply r = tcp->requestAccess(s, p, t, purpose, diag_on_access, NULL);
+		if (r != kAccessAsk) diag_permission = r == kAccessAllow ? 1 : -1;
+	} else if (diag_phase == 1 && diag_permission) {
+		diag_since = now();
+		diag_phase = 2;
+		if (diag_permission < 0) diag_result = D_DENIED;
 		else {
-			if (!(diag_tcp = tcp->newConnection(s, p, t))) { diag_res = D_VACIO; return; }
+			if (!(diag_tcp = tcp->newConnection(s, p, t))) { diag_result = D_EMPTY; return; }
 			tcp->setConnectTimeout(diag_tcp, 15000);
-			PDNetErr e = tcp->open(diag_tcp, diag_abierta, NULL);
-			if (e != NET_OK) diag_res = e;
+			PDNetErr e = tcp->open(diag_tcp, diag_on_open, NULL);
+			if (e != NET_OK) diag_result = e;
 		}
-	} else if (diag_fase == 2) {
-		if (diag_res == D_PROBANDO && ahora() - diag_desde > 20000) diag_res = D_TARDE;
-		if (diag_res == D_PROBANDO) return;
-		prueba[diag_i].res = diag_res;
-		prueba[diag_i].ms = ahora() - diag_desde;
+	} else if (diag_phase == 2) {
+		if (diag_result == D_TRYING && now() - diag_since > 20000) diag_result = D_TIMEOUT;
+		if (diag_result == D_TRYING) return;
+		checks[diag_i].result = diag_result;
+		checks[diag_i].ms = now() - diag_since;
 		if (diag_tcp) { TCPConnection* c = diag_tcp; diag_tcp = NULL; tcp->close(c); tcp->release(c); }
-		diag_fase = 0;
+		diag_phase = 0;
 		diag_i++;
 	}
 }
 
-static void atender_red(void) {
-	juntar_ruido();
-	if (red == RED_DIAG) { diagnosticar(); return; }
-	if (diag_pedido && red == RED_PAUSA) { diag_empezar(); return; }
+static void run_network(void) {
+	gather_noise();
+	if (net == NETWORK_DIAG) { diagnose(); return; }
+	if (diag_requested && net == NETWORK_PAUSED) { diag_start(); return; }
 	const struct playdate_tcp* tcp = pd->network->tcp;
-	if (red == RED_PERMISO) {
-		red = RED_ESPERA_PERMISO;
-		enum accessReply r = tcp->requestAccess(servidor, puerto, false, T("Orbot habla con la IA de tu ordenador.", "Orbot talks to the AI on your computer.", "Orbot talks to the AI on your computer."), al_permiso, NULL);
-		if (r == kAccessAllow) red = RED_LIBRE;
-		if (r == kAccessDeny) red = RED_NEGADA;
-	} else if (red == RED_LIBRE) {
-		if (ruido_n < 64) return;
-		tx_n = rx_n = ignorar = cerrada = cab_n = resta = saludo_n = fin_saludo = mensaje_n = cifrado = 0;
-		con = tcp->newConnection(servidor, puerto, false);
-		if (!con) { fallar(T("No puedo abrir la red", "Can't open the network", "ネットワークを開けません"), 0); return; }
-		red = RED_ABRIENDO;
-		ultimo_dato = ahora();
-		tcp->setConnectTimeout(con, 15000);
-		tcp->setReadTimeout(con, 50);
-		tcp->setReadBufferSize(con, 16384);
-		tcp->setConnectionClosedCallback(con, al_cerrar);
-		PDNetErr e = tcp->open(con, al_abrir, NULL);
-		if (e != NET_OK) fallar(T("Sin conexión: error", "No connection: error", "接続できません: エラー"), e);
-	} else if (red == RED_ABRIENDO) {
-		if (cerrada) fallar(T("Sin conexión", "No connection", "接続できません"), tcp->getError(con));
-		else if (ahora() - ultimo_dato > 20000) fallar(T("Internet no responde", "The internet isn't responding", "インターネットの応答なし"), 0);
-	} else if (red == RED_SALUDO || red == RED_ABIERTA) {
-		static uint8_t crudo[sizeof rx];
-		int era_cerrada = cerrada, leido = 0;
-		for (int i = 0; i < 8 && (red == RED_SALUDO || red == RED_ABIERTA); i++) {
-			int hay = (int)tcp->getBytesAvailable(con), sitio = (int)sizeof rx - rx_n - mensaje_n; // lo leído siempre cabe en rx ya descifrado
-			if (hay > 0 && sitio > 0) {
-				int n = tcp->read(con, crudo, hay < sitio ? hay : sitio);
-				if (n < 0 && n != NET_READ_BUSY && n != NET_READ_TIMEOUT) { fallar(T("Conexión cortada: error", "Connection lost: error", "接続が切れました: エラー"), n); return; }
-				if (n > 0) { leido = 1; ultimo_dato = ahora(); desempaquetar(crudo, n); }
+	if (net == NETWORK_PERMISSION) {
+		net = NETWORK_ASKING;
+		enum accessReply r = tcp->requestAccess(server, port, false, T("Orbot habla con la IA de tu ordenador.", "Orbot talks to the AI on your computer.", "Orbot talks to the AI on your computer."), on_permission, NULL);
+		if (r == kAccessAllow) net = NETWORK_IDLE;
+		if (r == kAccessDeny) net = NETWORK_DENIED;
+	} else if (net == NETWORK_IDLE) {
+		if (noise_n < 64) return;
+		tx_n = rx_n = ignoring = closed = head_n = remaining = greeting_n = greeting_end = message_n = encrypted = 0;
+		conn = tcp->newConnection(server, port, false);
+		if (!conn) { fail(T("No puedo abrir la red", "Can't open the network", "ネットワークを開けません"), 0); return; }
+		net = NETWORK_OPENING;
+		last_data = now();
+		tcp->setConnectTimeout(conn, 15000);
+		tcp->setReadTimeout(conn, 50);
+		tcp->setReadBufferSize(conn, 16384);
+		tcp->setConnectionClosedCallback(conn, on_close);
+		PDNetErr e = tcp->open(conn, on_open, NULL);
+		if (e != NET_OK) fail(T("Sin conexión: error", "No connection: error", "接続できません: エラー"), e);
+	} else if (net == NETWORK_OPENING) {
+		if (closed) fail(T("Sin conexión", "No connection", "接続できません"), tcp->getError(conn));
+		else if (now() - last_data > 20000) fail(T("Internet no responde", "The internet isn't responding", "インターネットの応答なし"), 0);
+	} else if (net == NETWORK_HANDSHAKE || net == NETWORK_OPEN) {
+		static uint8_t raw[sizeof rx];
+		int was_closed = closed, got = 0;
+		for (int i = 0; i < 8 && (net == NETWORK_HANDSHAKE || net == NETWORK_OPEN); i++) {
+			int available = (int)tcp->getBytesAvailable(conn), space = (int)sizeof rx - rx_n - message_n; // what is read always fits in rx once decrypted
+			if (available > 0 && space > 0) {
+				int n = tcp->read(conn, raw, available < space ? available : space);
+				if (n < 0 && n != NET_READ_BUSY && n != NET_READ_TIMEOUT) { fail(T("Conexión cortada: error", "Connection lost: error", "接続が切れました: エラー"), n); return; }
+				if (n > 0) { got = 1; last_data = now(); unpack(raw, n); }
 			}
-			if (red == RED_ABIERTA) leer_tramas();
-			if (hay <= 0 || sitio <= 0) break;
+			if (net == NETWORK_OPEN) read_frames();
+			if (available <= 0 || space <= 0) break;
 		}
-		if (red != RED_SALUDO && red != RED_ABIERTA) return;
-		if (era_cerrada && !leido) {
-			if (estado == EMPAREJAR) { // emparejada, o alguien falló el código: se cambia
-				if (!sala[0] && cifrado) fallar(T("Ese código no valía", "That code didn't work", "コードが無効でした"), 0); else red = RED_ROTA;
-			} else fallar(T("Conexión cortada", "Connection lost", "接続が切れました"), 0);
+		if (net != NETWORK_HANDSHAKE && net != NETWORK_OPEN) return;
+		if (was_closed && !got) {
+			if (state == PAIRING) { // paired, or someone got the code wrong: it changes
+				if (!room[0] && encrypted) fail(T("Ese código no valía", "That code didn't work", "コードが無効でした"), 0); else net = NETWORK_BROKEN;
+			} else fail(T("Conexión cortada", "Connection lost", "接続が切れました"), 0);
 			return;
 		}
-		if (ahora() - ultimo_dato > (red == RED_SALUDO ? 20000 : 60000)) { fallar(T("Internet no responde", "The internet isn't responding", "インターネットの応答なし"), 0); return; }
-		if (red == RED_ABIERTA && ahora() - ultimo_ping > 20000) { ultimo_ping = ahora(); marco(9, NULL, 0, NULL, 0); } // el puente contesta
+		if (now() - last_data > (net == NETWORK_HANDSHAKE ? 20000 : 60000)) { fail(T("Internet no responde", "The internet isn't responding", "インターネットの応答なし"), 0); return; }
+		if (net == NETWORK_OPEN && now() - last_ping > 20000) { last_ping = now(); frame(9, NULL, 0, NULL, 0); } // the bridge answers
 		if (tx_n) {
-			int n = tcp->write(con, tx, tx_n < 4096 ? tx_n : 4096);
+			int n = tcp->write(conn, tx, tx_n < 4096 ? tx_n : 4096);
 			if (n > 0) { memmove(tx, tx + n, tx_n - n); tx_n -= n; }
-			else if (n < 0 && n != NET_WRITE_BUSY && n != NET_WRITE_TIMEOUT) fallar(T("Conexión cortada: error", "Connection lost: error", "接続が切れました: エラー"), n);
+			else if (n < 0 && n != NET_WRITE_BUSY && n != NET_WRITE_TIMEOUT) fail(T("Conexión cortada: error", "Connection lost: error", "接続が切れました: エラー"), n);
 		}
-	} else if (red == RED_ROTA) {
-		if (con) { TCPConnection* c = con; con = NULL; tcp->close(c); tcp->release(c); }
-		parar_micro();
-		vaciar = 1;
-		red = RED_PAUSA;
-		reintento = ahora() + (estado == EMPAREJAR ? 300 : 3000);
-		avisar("");
-		pasar_a(CONECTANDO);
-	} else if (red == RED_PAUSA && ahora() > reintento) red = RED_LIBRE;
+	} else if (net == NETWORK_BROKEN) {
+		if (conn) { TCPConnection* c = conn; conn = NULL; tcp->close(c); tcp->release(c); }
+		stop_mic();
+		flush = 1;
+		net = NETWORK_PAUSED;
+		retry_at = now() + (state == PAIRING ? 300 : 3000);
+		notify("");
+		set_state(CONNECTING);
+	} else if (net == NETWORK_PAUSED && now() > retry_at) net = NETWORK_IDLE;
 }
 
-// ---------- Conversación ----------
+// ---------- Conversation ----------
 
-static void interrumpir(void) {
-	if (estado != PIENSA && estado != HABLA) return;
-	enviar('X', NULL, 0);
-	ignorar++;
-	vaciar = 1;
-	avisar("");
-	pasar_a(LISTA);
+static void interrupt(void) {
+	if (state != THINKING && state != SPEAKING) return;
+	send_frame('X', NULL, 0);
+	ignoring++;
+	flush = 1;
+	notify("");
+	set_state(READY);
 }
 
-static void subir_micro(int todo) {
+static void send_mic(int all) {
 	uint8_t b[512];
-	while (cola_usado(&mic) >= (todo ? 1u : 256u)) {
+	while (queue_used(&mic) >= (all ? 1u : 256u)) {
 		int n = 0;
-		while (n < (int)sizeof b && cola_usado(&mic)) b[n++] = cola_sacar(&mic);
-		enviar('A', b, n);
+		while (n < (int)sizeof b && queue_used(&mic)) b[n++] = queue_get(&mic);
+		send_frame('A', b, n);
 	}
 }
 
 #ifdef ORBOT_DEMO
 #include <stdio.h>
-static FILE* demo_voz;
-static void demo_micro(void) { // en el simulador, un archivo hace de micrófono
-	for (int i = 0; i < 490 && demo_voz; i++) { int c = fgetc(demo_voz); if (c == EOF) { fclose(demo_voz); demo_voz = NULL; } else { cola_meter(&mic, c); nivel_mic = abs(de_mulaw(c)) / 32768.0f; } }
+static FILE* demo_voice;
+static void demo_mic(void) { // in the simulator, a file acts as the microphone
+	for (int i = 0; i < 490 && demo_voice; i++) { int c = fgetc(demo_voice); if (c == EOF) { fclose(demo_voice); demo_voice = NULL; } else { queue_put(&mic, c); mic_level = abs(from_mulaw(c)) / 32768.0f; } }
 }
 #endif
 
-static void empezar(void) {
-	interrumpir();
-	if (estado != LISTA) return;
-	pedir_micro();
-	if (permiso_mic == MIC_PIDIENDO) return;
-	if (permiso_mic == MIC_NO) { avisar(T("Permite el micrófono en Ajustes", "Allow the microphone in Settings", "設定でマイクを許可してください")); return; }
-	mic.sal = mic.ent;
-	fin_voz = 0;
-	avisar("");
+static void start_talking(void) {
+	interrupt();
+	if (state != READY) return;
+	request_mic();
+	if (mic_permission == MIC_ASKING) return;
+	if (mic_permission == MIC_DENIED) { notify(T("Permite el micrófono en Ajustes", "Allow the microphone in Settings", "設定でマイクを許可してください")); return; }
+	mic.out = mic.in;
+	voice_ended = 0;
+	notify("");
 #ifdef ORBOT_DEMO
-	demo_voz = fopen(ORBOT_DEMO "/voz.mulaw", "rb");
-	grabando = 1;
+	demo_voice = fopen(ORBOT_DEMO "/voice.mulaw", "rb");
+	recording = 1;
 #else
-	if (!pd->sound->setMicCallback(al_micro, NULL, kMicInputAutodetect)) { avisar(T("El micrófono no arranca", "The microphone won't start", "マイクを開始できません")); return; }
-	grabando = 1;
+	if (!pd->sound->setMicCallback(on_mic, NULL, kMicInputAutodetect)) { notify(T("El micrófono no arranca", "The microphone won't start", "マイクを開始できません")); return; }
+	recording = 1;
 #endif
-	enviar('S', NULL, 0);
-	turno_nuevo = seguir = 1;
-	pasar_a(ESCUCHA);
+	send_frame('S', NULL, 0);
+	new_turn = follow = 1;
+	set_state(LISTENING);
 }
 
-static void terminar(void) {
-	if (estado != ESCUCHA) return;
-	parar_micro();
-	subir_micro(1);
-	enviar('E', NULL, 0);
-	pasar_a(PIENSA);
+static void stop_talking(void) {
+	if (state != LISTENING) return;
+	stop_mic();
+	send_mic(1);
+	send_frame('E', NULL, 0);
+	set_state(THINKING);
 }
 
-static void otro_ordenador(void* ud) {
-	if (!sala[0]) return;
-	olvidar();
-	if (red == RED_SALUDO || red == RED_ABIERTA) red = RED_ROTA;
+static void other_computer(void* ud) {
+	if (!room[0]) return;
+	forget();
+	if (net == NETWORK_HANDSHAKE || net == NETWORK_OPEN) net = NETWORK_BROKEN;
 }
 
-static void dejar_turno(char tipo, const char* d, int n, const char* que) { // el ordenador contesta C y lo anterior se ignora
-	parar_micro();
-	enviar(tipo, (const uint8_t*)d, n);
-	ignorar++;
-	vaciar = 1;
-	vaciar_charla();
-	avisar(que);
-	pasar_a(LISTA);
+static void leave_turn(char kind, const char* d, int n, const char* what) { // the computer answers C and everything before it is ignored
+	stop_mic();
+	send_frame(kind, (const uint8_t*)d, n);
+	ignoring++;
+	flush = 1;
+	clear_chat();
+	notify(what);
+	set_state(READY);
 }
 
-static int conectada(void) { return estado != CONECTANDO && estado != EMPAREJAR; }
+static int connected(void) { return state != CONNECTING && state != PAIRING; }
 
-static const char* titulo_nueva(char m) { return m == 'x' ? T("Charla nueva con Codex", "New chat with Codex", "Codexと新しい会話") : T("Charla nueva con Claude", "New chat with Claude", "Claudeと新しい会話"); }
-static void charla_con(char m) {
-	if (!conectada()) return;
-	motor = m;
-	dejar_turno('N', &m, 1, titulo_nueva(m));
+static const char* new_chat_title(char m) { return m == 'x' ? T("Charla nueva con Codex", "New chat with Codex", "Codexと新しい会話") : T("Charla nueva con Claude", "New chat with Claude", "Claudeと新しい会話"); }
+static void chat_with(char m) {
+	if (!connected()) return;
+	engine = m;
+	leave_turn('N', &m, 1, new_chat_title(m));
 }
-static void callar_micro(void) {
-	if (estado != ESCUCHA) return;
-	parar_micro();
-	enviar('X', NULL, 0);
-	ignorar++;
-	pasar_a(LISTA);
+static void drop_mic(void) {
+	if (state != LISTENING) return;
+	stop_mic();
+	send_frame('X', NULL, 0);
+	ignoring++;
+	set_state(READY);
 }
-static void abrir_historial(void) {
-	historial = sucio = 1;
-	elegida = confirmar = 0;
-	if (conectada()) pedir_historial();
+static void open_history(void) {
+	history = dirty = 1;
+	selected = confirming = 0;
+	if (connected()) request_history();
 }
 
-static PDMenuItem *menu_texto, *menu_idiomas;
-static void guardar_ajuste(const char* archivo, int v) {
-	SDFile* f = pd->file->open(archivo, kFileWrite);
+static PDMenuItem *menu_text, *menu_languages;
+static void save_setting(const char* file, int v) {
+	SDFile* f = pd->file->open(file, kFileWrite);
 	if (f) { pd->file->write(f, v ? "1" : "0", 1); pd->file->close(f); }
 }
-static int leer_ajuste(const char* archivo, int v) {
+static int read_setting(const char* file, int v) {
 	char c = 0;
-	SDFile* f = pd->file->open(archivo, kFileReadData);
+	SDFile* f = pd->file->open(file, kFileReadData);
 	if (f) { pd->file->read(f, &c, 1); pd->file->close(f); }
 	return c ? c == '1' : v;
 }
 
-// El menú lo dibuja el sistema, que no siempre tiene letras japonesas
-static const char* titulo_texto(void) { return T("Modo texto", "Text mode", "Text mode"); }
+// The menu is drawn by the system, which doesn't always have Japanese characters
+static const char* text_mode_title(void) { return T("Modo texto", "Text mode", "Text mode"); }
 
-static const char* titulo_idiomas(void) { return T("Idiomas", "Languages", "Languages"); }
-static int eligiendo, idioma_elegido; // la pantalla de idioma
-static void abrir_idioma(void* ud) {
-	if (red == RED_DIAG) return;
-	callar_micro();
-	historial = 0;
-	eligiendo = sucio = 1;
-	idioma_elegido = idioma;
+static const char* languages_title(void) { return T("Idiomas", "Languages", "Languages"); }
+static int choosing, selected_language; // the language screen
+static void open_languages(void* ud) {
+	if (net == NETWORK_DIAG) return;
+	drop_mic();
+	history = 0;
+	choosing = dirty = 1;
+	selected_language = language;
 }
-static void cambiar_idioma(int v) {
-	eligiendo = 0;
-	if (v == idioma) return;
-	interrumpir();
-	idioma = v;
-	SDFile* f = pd->file->open("idioma.txt", kFileWrite);
-	if (f) { pd->file->write(f, idiomas[v].codigo, 2); pd->file->close(f); }
-	pd->system->setMenuItemTitle(menu_texto, titulo_texto());
-	pd->system->setMenuItemTitle(menu_idiomas, titulo_idiomas());
-	motivo[0] = 0;
-	avisar("");
-	if (conectada()) enviar('I', idiomas[v].codigo, 2); // si no, se dirá al conectar
-}
-
-static void cambiar_modo(void* ud) {
-	modo_texto = pd->system->getMenuItemValue(menu_texto);
-	historial = eligiendo = 0;
-	seguir = sucio = 1;
-	guardar_ajuste("modo.txt", modo_texto);
+static void change_language(int v) {
+	choosing = 0;
+	if (v == language) return;
+	interrupt();
+	language = v;
+	SDFile* f = pd->file->open("language.txt", kFileWrite);
+	if (f) { pd->file->write(f, languages[v].code, 2); pd->file->close(f); }
+	pd->system->setMenuItemTitle(menu_text, text_mode_title());
+	pd->system->setMenuItemTitle(menu_languages, languages_title());
+	reason[0] = 0;
+	notify("");
+	if (connected()) send_frame('I', languages[v].code, 2); // otherwise, it will be said on connecting
 }
 
-// Filas: una charla nueva por cada IA, las guardadas y, al final, cambiar de ordenador.
-static int filas_nuevas(void) { return conectada() ? (int)strlen(motores) : 0; }
-static int filas(void) { return filas_nuevas() + (conectada() ? guardadas_n : 0) + 1; }
+static void change_mode(void* ud) {
+	text_mode = pd->system->getMenuItemValue(menu_text);
+	history = choosing = 0;
+	follow = dirty = 1;
+	save_setting("mode.txt", text_mode);
+}
 
-static void elegir(void) {
-	int i = elegida, n = filas_nuevas();
-	if (i == filas() - 1) {
-		if (!confirmar) { confirmar = sucio = 1; return; }
-		historial = 0;
-		vaciar_charla();
-		otro_ordenador(NULL);
+// Rows: a new chat for each AI, the saved ones and, last, changing computer.
+static int new_rows(void) { return connected() ? (int)strlen(engines) : 0; }
+static int rows(void) { return new_rows() + (connected() ? saved_n : 0) + 1; }
+
+static void choose(void) {
+	int i = selected, n = new_rows();
+	if (i == rows() - 1) {
+		if (!confirming) { confirming = dirty = 1; return; }
+		history = 0;
+		clear_chat();
+		other_computer(NULL);
 		return;
 	}
-	historial = 0;
-	if (i < n) { charla_con(motores[i]); return; }
-	Guardada* g = &guardadas[i - n];
-	char d[41] = { g->motor };
+	history = 0;
+	if (i < n) { chat_with(engines[i]); return; }
+	Saved* g = &saved[i - n];
+	char d[41] = { g->engine };
 	memcpy(d + 1, g->id, strlen(g->id));
-	dejar_turno('V', d, 1 + (int)strlen(g->id), T("Abriendo", "Opening", "開いています"));
-	strcpy(abierta, g->titulo);
+	leave_turn('V', d, 1 + (int)strlen(g->id), T("Abriendo", "Opening", "開いています"));
+	strcpy(opened, g->title);
 }
 
-static int filas_giradas(float giro, int paso) { // una fila cada 24 grados
-	static float resto;
-	resto += giro;
-	int k = (int)(resto / 24) + paso;
-	resto -= (int)(resto / 24) * 24;
-	if (k) sucio = 1;
+static int cranked_rows(float turn, int step) { // one row every 24 degrees
+	static float rest;
+	rest += turn;
+	int k = (int)(rest / 24) + step;
+	rest -= (int)(rest / 24) * 24;
+	if (k) dirty = 1;
 	return k;
 }
 
-// ---------- Dibujo ----------
+// ---------- Drawing ----------
 
-#define PUNTOS 96
-#define VUELTA 6.2831853f
-static LCDBitmap *manivela_globo, *manivela_texto;
-static LCDBitmapTable* manivela_giro;
-static float coseno[PUNTOS], seno[PUNTOS];
+#define POINTS 96
+#define TURN 6.2831853f
+static LCDBitmap *crank_bubble, *crank_text;
+static LCDBitmapTable* crank_frames;
+static float cosine[POINTS], sine[POINTS];
 
-static void preparar_dibujo(void) {
-	for (int i = 0; i < PUNTOS; i++) { float a = i * VUELTA / PUNTOS; coseno[i] = cosf(a); seno[i] = sinf(a); }
+static void prepare_drawing(void) {
+	for (int i = 0; i < POINTS; i++) { float a = i * TURN / POINTS; cosine[i] = cosf(a); sine[i] = sinf(a); }
 	const char* err = NULL;
-	fuente = pd->graphics->loadFont("fuentes/Orbot", &err); // Roobert con tildes; la crea fuente.py
-	if (!fuente) fuente = pd->graphics->loadFont("/System/Fonts/Roobert-11-Medium.pft", &err);
-	fuente_grande = pd->graphics->loadFont("/System/Fonts/Roobert-24-Medium.pft", &err);
-	fuente_chica = pd->graphics->loadFont("/System/Fonts/Roobert-10-Bold.pft", &err);
-	manivela_globo = pd->graphics->loadBitmap("manivela/globo", &err);
-	manivela_texto = pd->graphics->loadBitmap("manivela/texto", &err);
-	manivela_giro = pd->graphics->loadBitmapTable("manivela/giro", &err);
+	font = pd->graphics->loadFont("fonts/Orbot", &err); // Roobert with accents; created by font.py
+	if (!font) font = pd->graphics->loadFont("/System/Fonts/Roobert-11-Medium.pft", &err);
+	font_large = pd->graphics->loadFont("/System/Fonts/Roobert-24-Medium.pft", &err);
+	font_small = pd->graphics->loadFont("/System/Fonts/Roobert-10-Bold.pft", &err);
+	crank_bubble = pd->graphics->loadBitmap("crank/bubble", &err);
+	crank_text = pd->graphics->loadBitmap("crank/text", &err);
+	crank_frames = pd->graphics->loadBitmapTable("crank/turn", &err);
 }
 
-static void disco(float cx, float cy, float radio, float onda, float t) { // onda: cuánto se deforma el borde
-	if (onda < 0.002f) {
-		int d = (int)(radio * 2 + 0.5f);
+static void disc(float cx, float cy, float radius, float wobble, float t) { // wobble: how much the edge deforms
+	if (wobble < 0.002f) {
+		int d = (int)(radius * 2 + 0.5f);
 		pd->graphics->fillEllipse((int)(cx - d / 2.0f + 0.5f), (int)(cy - d / 2.0f + 0.5f), d, d, 0, 0, kColorBlack);
 		return;
 	}
-	int p[PUNTOS * 2];
-	for (int i = 0; i < PUNTOS; i++) {
-		float th = i * VUELTA / PUNTOS;
-		float r = radio * (1 + onda * (sinf(2 * th + t * 2.3f) + 0.8f * sinf(3 * th - t * 3.1f)));
-		p[i * 2] = (int)(cx + coseno[i] * r + 0.5f);
-		p[i * 2 + 1] = (int)(cy + seno[i] * r + 0.5f);
+	int p[POINTS * 2];
+	for (int i = 0; i < POINTS; i++) {
+		float th = i * TURN / POINTS;
+		float r = radius * (1 + wobble * (sinf(2 * th + t * 2.3f) + 0.8f * sinf(3 * th - t * 3.1f)));
+		p[i * 2] = (int)(cx + cosine[i] * r + 0.5f);
+		p[i * 2 + 1] = (int)(cy + sine[i] * r + 0.5f);
 	}
-	pd->graphics->fillPolygon(PUNTOS, p, kColorBlack, kPolygonFillNonZero);
+	pd->graphics->fillPolygon(POINTS, p, kColorBlack, kPolygonFillNonZero);
 }
 
-// Cuando hablas, la bola es un círculo perfecto que late con tu voz; cuando responde la IA, late deformándose.
-// Mientras piensa, se parte en dos que giran.
-static void bola(float cx, float cy, float t) {
-	static float radio = 16, onda = 0, hueco = 0, energia = 0, giro = 0, antes = 0;
-	float dt = t - antes;
+// When you talk, the ball is a perfect circle beating with your voice; when the AI answers, it beats while deforming.
+// While it thinks, it splits into two that spin.
+static void ball(float cx, float cy, float t) {
+	static float radius = 16, wobble = 0, gap = 0, energy = 0, turn = 0, before = 0;
+	float dt = t - before;
 	if (dt < 0 || dt > 0.2f) dt = 0.033f;
-	antes = t;
-	float nivel = estado == ESCUCHA ? nivel_mic : estado == HABLA ? nivel_voz : 0;
-	nivel = sqrtf(nivel) * 2.2f;
-	if (nivel > 1) nivel = 1;
-	energia += (nivel - energia) * (nivel > energia ? 0.55f : 0.18f);
+	before = t;
+	float level = state == LISTENING ? mic_level : state == SPEAKING ? voice_level : 0;
+	level = sqrtf(level) * 2.2f;
+	if (level > 1) level = 1;
+	energy += (level - energy) * (level > energy ? 0.55f : 0.18f);
 
-	float r = 46 + 2 * sinf(t * 1.6f), o = 0, h = 0; // en reposo, respira
-	if (estado == CONECTANDO || estado == EMPAREJAR) r = 16 + 4 * sinf(t * 3);
-	if (estado == ESCUCHA) r = 44 + 46 * energia;
-	if (estado == PIENSA) { r = 19; h = 27 + 5 * sinf(t * 3); }
-	if (estado == HABLA) { r = 62 + 28 * energia; o = 0.01f + 0.035f * energia; }
-	radio += (r - radio) * (estado == ESCUCHA ? 0.5f : 0.3f);
-	onda = estado == ESCUCHA ? 0 : onda + (o - onda) * 0.25f;
-	hueco += (h - hueco) * 0.2f;
-	giro += dt * 4;
+	float r = 46 + 2 * sinf(t * 1.6f), o = 0, h = 0; // at rest, it breathes
+	if (state == CONNECTING || state == PAIRING) r = 16 + 4 * sinf(t * 3);
+	if (state == LISTENING) r = 44 + 46 * energy;
+	if (state == THINKING) { r = 19; h = 27 + 5 * sinf(t * 3); }
+	if (state == SPEAKING) { r = 62 + 28 * energy; o = 0.01f + 0.035f * energy; }
+	radius += (r - radius) * (state == LISTENING ? 0.5f : 0.3f);
+	wobble = state == LISTENING ? 0 : wobble + (o - wobble) * 0.25f;
+	gap += (h - gap) * 0.2f;
+	turn += dt * 4;
 
-	float x = cosf(giro) * hueco, y = sinf(giro) * hueco;
-	disco(cx + x, cy + y, radio, onda, t);
-	if (hueco > 0.5f) disco(cx - x, cy - y, radio, onda, t);
+	float x = cosf(turn) * gap, y = sinf(turn) * gap;
+	disc(cx + x, cy + y, radius, wobble, t);
+	if (gap > 0.5f) disc(cx - x, cy - y, radius, wobble, t);
 }
 
-static const char* recortar(const char* t, int ancho, char* en) { // en: 96 bytes
+static const char* shorten(const char* t, int width, char* to) { // to: 96 bytes
 	int k = (int)strlen(t);
-	if (medir(t, k) <= ancho) return t;
+	if (measure(t, k) <= width) return t;
 	if (k > 92) k = 92;
-	while (k && ((t[k] & 0xc0) == 0x80 || medir(t, k) > ancho - 16)) k--;
-	memcpy(en, t, k);
-	strcpy(en + k, "…");
-	return en;
+	while (k && ((t[k] & 0xc0) == 0x80 || measure(t, k) > width - 16)) k--;
+	memcpy(to, t, k);
+	strcpy(to + k, "…");
+	return to;
 }
 
-static void centrado(LCDFont* f, const char* t, int y) {
+static void centered(LCDFont* f, const char* t, int y) {
 	int n = (int)strlen(t);
 	pd->graphics->setFont(f);
 	int w = pd->graphics->getTextWidth(f, t, n, kUTF8Encoding, 0);
 	pd->graphics->drawText(t, n, kUTF8Encoding, (400 - w) / 2, y);
 }
 
-static const char* texto_estado(void) {
-	if (red == RED_NEGADA) return T("Permite la red en Ajustes", "Allow the network in Settings", "設定でネットワークを許可してください");
-	if (estado == CONECTANDO) return pd->network->getStatus() == kWifiNotAvailable ? T("Sin WiFi: revisa Ajustes", "No Wi-Fi: check Settings", "Wi-Fiなし: 設定を確認してください") : motivo[0] ? motivo : T("Conectando", "Connecting", "接続中");
-	if (estado == ESCUCHA) return T("Te escucho", "Listening", "聞いています");
-	if (estado == HABLA) return "";
-	if (aviso[0]) return aviso;
-	if (estado == PIENSA) return T("Pensando", "Thinking", "考え中");
+static const char* state_text(void) {
+	if (net == NETWORK_DENIED) return T("Permite la red en Ajustes", "Allow the network in Settings", "設定でネットワークを許可してください");
+	if (state == CONNECTING) return pd->network->getStatus() == kWifiNotAvailable ? T("Sin WiFi: revisa Ajustes", "No Wi-Fi: check Settings", "Wi-Fiなし: 設定を確認してください") : reason[0] ? reason : T("Conectando", "Connecting", "接続中");
+	if (state == LISTENING) return T("Te escucho", "Listening", "聞いています");
+	if (state == SPEAKING) return "";
+	if (notice[0]) return notice;
+	if (state == THINKING) return T("Pensando", "Thinking", "考え中");
 	return T("Mantén A para hablar", "Hold A to talk", "Aを押しながら話す");
 }
 
-// Abajo a la izquierda y en pequeño: la cruceta, con el brazo izquierdo lleno, abre el historial.
-static int hay_pista(void) { return estado == LISTA && !aviso[0]; }
-static void dibujar_pista(int y) {
+// Bottom left and small: the d-pad, with its left arm filled, opens the history.
+static int has_hint(void) { return state == READY && !notice[0]; }
+static void draw_hint(int y) {
 	pd->graphics->fillRect(12, y, 5, 13, kColorBlack);
 	pd->graphics->fillRect(8, y + 4, 13, 5, kColorBlack);
 	pd->graphics->fillRect(13, y + 1, 3, 11, kColorWhite);
 	pd->graphics->fillRect(13, y + 5, 7, 3, kColorWhite);
 	const char* t = T("Historial", "History", "履歴");
-	pd->graphics->setFont(idioma == JAPONES ? fuente : fuente_chica);
-	pd->graphics->drawText(t, strlen(t), kUTF8Encoding, 25, idioma == JAPONES ? y - 4 : y);
-	pd->graphics->setFont(fuente);
+	pd->graphics->setFont(language == JAPANESE ? font : font_small);
+	pd->graphics->drawText(t, strlen(t), kUTF8Encoding, 25, language == JAPANESE ? y - 4 : y);
+	pd->graphics->setFont(font);
 }
 
-// Lo tuyo, a la derecha en negro; lo de la IA, a la izquierda en blanco y con su bola.
-static void dibujar_charla(void) {
-	int max = alto + 10 - ALTO_VISTA;
+// Yours, on the right in black; the AI's, on the left in white and with its ball.
+static void draw_chat(void) {
+	int max = height + 10 - VIEW_HEIGHT;
 	if (max < 0) max = 0;
-	if (seguir && bajada != max) {
-		float d = max - bajada;
-		bajada = d > ALTO_VISTA || d < 2 ? max : bajada + d * 0.4f;
-		sucio = 1;
+	if (follow && scroll != max) {
+		float d = max - scroll;
+		scroll = d > VIEW_HEIGHT || d < 2 ? max : scroll + d * 0.4f;
+		dirty = 1;
 	}
-	if (bajada > max) bajada = max;
-	if (bajada < 0) bajada = 0;
-	static int dibujada = -1;
-	int b = (int)bajada;
-	if (sucio || b != dibujada) {
-		sucio = 0;
-		dibujada = b;
+	if (scroll > max) scroll = max;
+	if (scroll < 0) scroll = 0;
+	static int drawn = -1;
+	int b = (int)scroll;
+	if (dirty || b != drawn) {
+		dirty = 0;
+		drawn = b;
 		pd->graphics->clear(kColorWhite);
-		pd->graphics->setFont(fuente);
-		for (int i = 0; i < mensajes_n; i++) {
-			Mensaje* m = &mensajes[i];
-			int fin = i + 1 < mensajes_n ? mensajes[i + 1].linea : lineas_n;
-			int y = lineas[m->linea].y - MARGEN - b + 6, h = (fin - m->linea) * ALTO_LINEA + MARGEN * 2 - 2, w = m->ancho + 20;
-			if (y > ALTO_VISTA || y + h < 0) continue;
-			int x = m->de == TU ? 386 - w : 30, j = m->linea;
-			// de una burbuja muy alta solo se pinta el trozo visible
-			int y0 = y < -40 ? -40 : y, y1 = y + h > ALTO_VISTA + 40 ? ALTO_VISTA + 40 : y + h;
-			if (m->de == TU) pd->graphics->fillRoundRect(x, y0, w, y1 - y0, 9, kColorBlack);
+		pd->graphics->setFont(font);
+		for (int i = 0; i < messages_n; i++) {
+			Message* m = &messages[i];
+			int end = i + 1 < messages_n ? messages[i + 1].line : lines_n;
+			int y = lines[m->line].y - MARGIN - b + 6, h = (end - m->line) * LINE_HEIGHT + MARGIN * 2 - 2, w = m->width + 20;
+			if (y > VIEW_HEIGHT || y + h < 0) continue;
+			int x = m->who == YOU ? 386 - w : 30, j = m->line;
+			// only the visible part of a very tall bubble is painted
+			int y0 = y < -40 ? -40 : y, y1 = y + h > VIEW_HEIGHT + 40 ? VIEW_HEIGHT + 40 : y + h;
+			if (m->who == YOU) pd->graphics->fillRoundRect(x, y0, w, y1 - y0, 9, kColorBlack);
 			else {
 				pd->graphics->drawRoundRect(x, y0, w, y1 - y0, 9, 2, kColorBlack);
-				disco(15, y + 17, 7, 0, 0);
+				disc(15, y + 17, 7, 0, 0);
 			}
-			pd->graphics->setDrawMode(m->de == TU ? kDrawModeFillWhite : kDrawModeFillBlack);
-			if (lineas[j].y - b < -ALTO_LINEA) j += (b - ALTO_LINEA - lineas[j].y) / ALTO_LINEA;
-			for (; j < fin && lineas[j].y - b < ALTO_VISTA; j++)
-				if (lineas[j].n) pd->graphics->drawText(charla + lineas[j].ini, lineas[j].n, kUTF8Encoding, x + 10, lineas[j].y - b + 6);
+			pd->graphics->setDrawMode(m->who == YOU ? kDrawModeFillWhite : kDrawModeFillBlack);
+			if (lines[j].y - b < -LINE_HEIGHT) j += (b - LINE_HEIGHT - lines[j].y) / LINE_HEIGHT;
+			for (; j < end && lines[j].y - b < VIEW_HEIGHT; j++)
+				if (lines[j].n) pd->graphics->drawText(chat + lines[j].start, lines[j].n, kUTF8Encoding, x + 10, lines[j].y - b + 6);
 		}
 		pd->graphics->setDrawMode(kDrawModeFillBlack);
-		if (max) { int h = 200 * ALTO_VISTA / (alto + 10); if (h < 12) h = 12; pd->graphics->fillRect(393, 5 + (200 - h) * b / max, 3, h, kColorBlack); }
+		if (max) { int h = 200 * VIEW_HEIGHT / (height + 10); if (h < 12) h = 12; pd->graphics->fillRect(393, 5 + (200 - h) * b / max, 3, h, kColorBlack); }
 	}
-	// Barra: qué está pasando, siempre a la vista
-	static float pulso;
-	float nivel = estado == ESCUCHA ? nivel_mic : estado == HABLA ? nivel_voz : 0;
-	pulso += (sqrtf(nivel) * 2 - pulso) * 0.4f;
-	float r = estado == ESCUCHA ? 4 + 6 * pulso : estado == HABLA ? 7 + 4 * pulso : 6;
-	if (estado == PIENSA) r = 5 + 2 * sinf((ahora() % 1000000) / 160.0f);
+	// Bar: what is happening, always in view
+	static float pulse;
+	float level = state == LISTENING ? mic_level : state == SPEAKING ? voice_level : 0;
+	pulse += (sqrtf(level) * 2 - pulse) * 0.4f;
+	float r = state == LISTENING ? 4 + 6 * pulse : state == SPEAKING ? 7 + 4 * pulse : 6;
+	if (state == THINKING) r = 5 + 2 * sinf((now() % 1000000) / 160.0f);
 	if (r > 11) r = 11;
-	pd->graphics->fillRect(0, ALTO_VISTA, 400, 240 - ALTO_VISTA, kColorWhite);
-	pd->graphics->fillRect(0, ALTO_VISTA, 400, 1, kColorBlack);
-	const char *t = estado == HABLA ? T("B para callar", "B to stop", "Bで停止") : texto_estado(), *n = nombre(motor);
-	if (hay_pista()) { dibujar_pista(220); centrado(fuente, t, 215); }
+	pd->graphics->fillRect(0, VIEW_HEIGHT, 400, 240 - VIEW_HEIGHT, kColorWhite);
+	pd->graphics->fillRect(0, VIEW_HEIGHT, 400, 1, kColorBlack);
+	const char *t = state == SPEAKING ? T("B para callar", "B to stop", "Bで停止") : state_text(), *n = name(engine);
+	if (has_hint()) { draw_hint(220); centered(font, t, 215); }
 	else {
-		char corto[96];
-		t = recortar(t, 280, corto);
-		disco(15, 226, r, 0, 0);
-		pd->graphics->setFont(fuente);
+		char clipped[96];
+		t = shorten(t, 280, clipped);
+		disc(15, 226, r, 0, 0);
+		pd->graphics->setFont(font);
 		pd->graphics->drawText(t, strlen(t), kUTF8Encoding, 32, 215);
 	}
-	if (conectada() && strlen(motores) > 1) pd->graphics->drawText(n, strlen(n), kUTF8Encoding, 386 - medir(n, (int)strlen(n)), 215);
+	if (connected() && strlen(engines) > 1) pd->graphics->drawText(n, strlen(n), kUTF8Encoding, 386 - measure(n, (int)strlen(n)), 215);
 }
 
-static void dibujar_historial(void) {
-	enum { ALTO_FILA = 48, VISIBLES = 5 };
-	static int primera;
-	int total = filas(), n = filas_nuevas();
-	if (elegida >= total) elegida = total - 1;
-	if (elegida < 0) elegida = 0;
-	if (elegida < primera) primera = elegida;
-	if (elegida >= primera + VISIBLES) primera = elegida - VISIBLES + 1;
-	if (!sucio) return;
-	sucio = 0;
+static void draw_history(void) {
+	enum { ROW_HEIGHT = 48, VISIBLE = 5 };
+	static int first;
+	int total = rows(), n = new_rows();
+	if (selected >= total) selected = total - 1;
+	if (selected < 0) selected = 0;
+	if (selected < first) first = selected;
+	if (selected >= first + VISIBLE) first = selected - VISIBLE + 1;
+	if (!dirty) return;
+	dirty = 0;
 	pd->graphics->clear(kColorWhite);
-	pd->graphics->setFont(fuente);
-	for (int f = primera; f < total && f < primera + VISIBLES; f++) {
-		char detalle[64] = "";
-		const char* titulo;
-		int y = (f - primera) * ALTO_FILA;
+	pd->graphics->setFont(font);
+	for (int f = first; f < total && f < first + VISIBLE; f++) {
+		char detail[64] = "";
+		const char* title;
+		int y = (f - first) * ROW_HEIGHT;
 		if (f < n) {
-			titulo = titulo_nueva(motores[f]);
-			if (f == n - 1 && cargando) strcat(detalle, T("Cargando el historial", "Loading history", "履歴を読み込み中"));
-			else if (f == n - 1 && !guardadas_n) strcat(detalle, T("Aún no hay charlas guardadas", "No saved chats yet", "保存された会話はまだありません"));
+			title = new_chat_title(engines[f]);
+			if (f == n - 1 && loading) strcat(detail, T("Cargando el historial", "Loading history", "履歴を読み込み中"));
+			else if (f == n - 1 && !saved_n) strcat(detail, T("Aún no hay charlas guardadas", "No saved chats yet", "保存された会話はまだありません"));
 		} else if (f < total - 1) {
-			Guardada* g = &guardadas[f - n];
-			titulo = g->titulo;
-			strcat(detalle, nombre(g->motor));
-			strcat(detalle, " · "); strcat(detalle, g->carpeta);
-			strcat(detalle, " · "); strcat(detalle, g->cuando);
+			Saved* g = &saved[f - n];
+			title = g->title;
+			strcat(detail, name(g->engine));
+			strcat(detail, " · "); strcat(detail, g->folder);
+			strcat(detail, " · "); strcat(detail, g->when);
 		} else {
-			titulo = confirmar ? T("¿Seguro? Pulsa A otra vez", "Sure? Press A again", "よろしいですか？もう一度Aを押す") : T("Conectar con otro ordenador", "Connect to another computer", "別のPCに接続");
-			strcat(detalle, confirmar ? T("Se olvidará el de ahora", "The current one will be forgotten", "今の接続は解除されます") : conectada() ? "" : T("El de ahora no responde", "The current one isn't responding", "今のPCは応答していません"));
+			title = confirming ? T("¿Seguro? Pulsa A otra vez", "Sure? Press A again", "よろしいですか？もう一度Aを押す") : T("Conectar con otro ordenador", "Connect to another computer", "別のPCに接続");
+			strcat(detail, confirming ? T("Se olvidará el de ahora", "The current one will be forgotten", "今の接続は解除されます") : connected() ? "" : T("El de ahora no responde", "The current one isn't responding", "今のPCは応答していません"));
 		}
-		if (f == elegida) pd->graphics->fillRoundRect(4, y + 2, 384, ALTO_FILA - 4, 9, kColorBlack);
-		pd->graphics->setDrawMode(f == elegida ? kDrawModeFillWhite : kDrawModeFillBlack);
-		int k = (int)strlen(titulo), d = (int)strlen(detalle);
-		char corto[96];
-		titulo = recortar(titulo, 364, corto);
-		k = (int)strlen(titulo);
-		pd->graphics->drawText(titulo, k, kUTF8Encoding, 14, y + (d ? 4 : 14));
-		if (d) pd->graphics->drawText(detalle, d, kUTF8Encoding, 14, y + 24);
+		if (f == selected) pd->graphics->fillRoundRect(4, y + 2, 384, ROW_HEIGHT - 4, 9, kColorBlack);
+		pd->graphics->setDrawMode(f == selected ? kDrawModeFillWhite : kDrawModeFillBlack);
+		int k = (int)strlen(title), d = (int)strlen(detail);
+		char clipped[96];
+		title = shorten(title, 364, clipped);
+		k = (int)strlen(title);
+		pd->graphics->drawText(title, k, kUTF8Encoding, 14, y + (d ? 4 : 14));
+		if (d) pd->graphics->drawText(detail, d, kUTF8Encoding, 14, y + 24);
 	}
 	pd->graphics->setDrawMode(kDrawModeFillBlack);
-	if (total > VISIBLES) { int h = 228 * VISIBLES / total; if (h < 12) h = 12; pd->graphics->fillRect(393, 6 + (228 - h) * primera / (total - VISIBLES), 3, h, kColorBlack); }
+	if (total > VISIBLE) { int h = 228 * VISIBLE / total; if (h < 12) h = 12; pd->graphics->fillRect(393, 6 + (228 - h) * first / (total - VISIBLE), 3, h, kColorBlack); }
 }
 
-static void dibujar_idioma(void) {
-	enum { ALTO_FILA = 44, ARRIBA = 58, VISIBLES = 4 };
-	if (!sucio) return;
-	sucio = 0;
-	int primera = idioma_elegido < VISIBLES ? 0 : idioma_elegido - VISIBLES + 1;
+static void draw_languages(void) {
+	enum { ROW_HEIGHT = 44, TOP = 58, VISIBLE = 4 };
+	if (!dirty) return;
+	dirty = 0;
+	int first = selected_language < VISIBLE ? 0 : selected_language - VISIBLE + 1;
 	pd->graphics->clear(kColorWhite);
-	pd->graphics->setFont(fuente_grande);
-	pd->graphics->drawText(titulo_idiomas(), strlen(titulo_idiomas()), kUTF8Encoding, 14, 12);
-	pd->graphics->setFont(fuente);
-	for (int i = primera; i < IDIOMAS && i < primera + VISIBLES; i++) {
-		int y = ARRIBA + (i - primera) * ALTO_FILA, n = (int)strlen(idiomas[i].nombre);
-		if (i == idioma_elegido) pd->graphics->fillRoundRect(4, y, 392, ALTO_FILA - 4, 9, kColorBlack);
-		pd->graphics->setDrawMode(i == idioma_elegido ? kDrawModeFillWhite : kDrawModeFillBlack);
-		pd->graphics->drawText(idiomas[i].nombre, n, kUTF8Encoding, 14, y + 9);
-		if (i == idioma) pd->graphics->fillEllipse(372, y + 15, 10, 10, 0, 0, i == idioma_elegido ? kColorWhite : kColorBlack); // el de ahora
+	pd->graphics->setFont(font_large);
+	pd->graphics->drawText(languages_title(), strlen(languages_title()), kUTF8Encoding, 14, 12);
+	pd->graphics->setFont(font);
+	for (int i = first; i < LANGUAGES && i < first + VISIBLE; i++) {
+		int y = TOP + (i - first) * ROW_HEIGHT, n = (int)strlen(languages[i].name);
+		if (i == selected_language) pd->graphics->fillRoundRect(4, y, 392, ROW_HEIGHT - 4, 9, kColorBlack);
+		pd->graphics->setDrawMode(i == selected_language ? kDrawModeFillWhite : kDrawModeFillBlack);
+		pd->graphics->drawText(languages[i].name, n, kUTF8Encoding, 14, y + 9);
+		if (i == language) pd->graphics->fillEllipse(372, y + 15, 10, 10, 0, 0, i == selected_language ? kColorWhite : kColorBlack); // the current one
 	}
 	pd->graphics->setDrawMode(kDrawModeFillBlack);
 }
 
-// El indicador oficial de Playdate (CoreLibs/ui/crankIndicator.lua, solo para Lua), con sus mismos dibujos y ritmo.
-// Sale al entrar en el chat y se va al girar la manivela o tras dos vueltas de la animación.
-enum { CUADROS_TEXTO = 14, CUADROS_GIRO = 12, CUADROS_AVISO = CUADROS_TEXTO + CUADROS_GIRO * 3 };
-static int manivela_desde, manivela_viva;
+// The official Playdate indicator (CoreLibs/ui/crankIndicator.lua, Lua only), with its same pictures and timing.
+// It appears on entering the chat and leaves when the crank turns or after two rounds of the animation.
+enum { TEXT_FRAMES = 14, TURN_FRAMES = 12, HINT_FRAMES = TEXT_FRAMES + TURN_FRAMES * 3 };
+static int crank_since, crank_alive;
 
-static void dibujar_manivela(void) {
-	if (!manivela_viva) return;
-	int c = (ahora() - manivela_desde) / 50;
-	sucio = 1; // repinta lo de debajo, también al quitarlo
-	if (c >= CUADROS_AVISO * 2) { manivela_viva = 0; return; }
-	c %= CUADROS_AVISO;
+static void draw_crank(void) {
+	if (!crank_alive) return;
+	int c = (now() - crank_since) / 50;
+	dirty = 1; // repaints what is below, also when removing it
+	if (c >= HINT_FRAMES * 2) { crank_alive = 0; return; }
+	c %= HINT_FRAMES;
 	pd->graphics->setDrawMode(kDrawModeCopy);
-	if (manivela_globo) pd->graphics->drawBitmap(manivela_globo, 400 - 88, 210 - 26, kBitmapUnflipped);
-	LCDBitmap* b = c < CUADROS_TEXTO ? manivela_texto : manivela_giro ? pd->graphics->getTableBitmap(manivela_giro, (c - CUADROS_TEXTO) % CUADROS_GIRO) : NULL;
-	int w = c < CUADROS_TEXTO ? 56 : 52, h = c < CUADROS_TEXTO ? 32 : 38;
+	if (crank_bubble) pd->graphics->drawBitmap(crank_bubble, 400 - 88, 210 - 26, kBitmapUnflipped);
+	LCDBitmap* b = c < TEXT_FRAMES ? crank_text : crank_frames ? pd->graphics->getTableBitmap(crank_frames, (c - TEXT_FRAMES) % TURN_FRAMES) : NULL;
+	int w = c < TEXT_FRAMES ? 56 : 52, h = c < TEXT_FRAMES ? 32 : 38;
 	if (b) pd->graphics->drawBitmap(b, 400 - 88 + (76 - w) / 2, 210 - 26 + (52 - h) / 2, kBitmapUnflipped);
 	pd->graphics->setDrawMode(kDrawModeFillBlack);
 }
 
-static int viendo_texto(void) { return !historial && !eligiendo && red != RED_DIAG && estado != EMPAREJAR && mensajes_n && modo_texto; }
+static int showing_text(void) { return !history && !choosing && net != NETWORK_DIAG && state != PAIRING && messages_n && text_mode; }
 
-static void dibujar(void) {
-	static int previa = -1;
-	int vista = eligiendo ? 3 : historial ? 2 : viendo_texto();
-	if (vista != previa) {
-		sucio = 1;
-		previa = vista;
-		manivela_viva = vista == 1;
-		manivela_desde = ahora();
+static void draw(void) {
+	static int prev = -1;
+	int view = choosing ? 3 : history ? 2 : showing_text();
+	if (view != prev) {
+		dirty = 1;
+		prev = view;
+		crank_alive = view == 1;
+		crank_since = now();
 	}
 	pd->graphics->setDrawMode(kDrawModeFillBlack);
-	if (vista == 3) { dibujar_idioma(); return; }
-	if (vista == 2) { dibujar_historial(); return; }
-	if (vista == 1) { dibujar_charla(); dibujar_manivela(); return; }
+	if (view == 3) { draw_languages(); return; }
+	if (view == 2) { draw_history(); return; }
+	if (view == 1) { draw_chat(); draw_crank(); return; }
 	pd->graphics->clear(kColorWhite);
-	if (red == RED_DIAG) {
+	if (net == NETWORK_DIAG) {
 		WifiStatus w = pd->network->getStatus();
-		centrado(fuente, w == kWifiConnected ? T("WiFi conectada", "Wi-Fi connected", "Wi-Fi接続済み") : w == kWifiNotAvailable ? T("WiFi no disponible", "Wi-Fi not available", "Wi-Fiは使えません") : T("WiFi sin conectar", "Wi-Fi not connected", "Wi-Fi未接続"), 8);
-		for (int i = 0; i < PRUEBAS; i++) {
-			const char* textos[] = { T("bien", "OK", "OK"), "", T("probando", "testing", "確認中"), T("sin permiso", "not allowed", "許可なし"), T("no responde", "timed out", "時間切れ"), T("sin respuesta", "no answer", "応答なし") };
+		centered(font, w == kWifiConnected ? T("WiFi conectada", "Wi-Fi connected", "Wi-Fi接続済み") : w == kWifiNotAvailable ? T("WiFi no disponible", "Wi-Fi not available", "Wi-Fiは使えません") : T("WiFi sin conectar", "Wi-Fi not connected", "Wi-Fi未接続"), 8);
+		for (int i = 0; i < CHECKS; i++) {
+			const char* texts[] = { T("bien", "OK", "OK"), "", T("probando", "testing", "確認中"), T("sin permiso", "not allowed", "許可なし"), T("no responde", "timed out", "時間切れ"), T("sin respuesta", "no answer", "応答なし") };
 			char r[64], ms[64];
-			int e = prueba[i].res, y = 78 + i * 40;
-			con_numero(r, e < 0 ? "error" : textos[e], e < 0 ? e : 0);
-			pd->graphics->drawText(prueba[i].nombre, strlen(prueba[i].nombre), kUTF8Encoding, 16, y);
+			int e = checks[i].result, y = 78 + i * 40;
+			with_number(r, e < 0 ? "error" : texts[e], e < 0 ? e : 0);
+			pd->graphics->drawText(checks[i].name, strlen(checks[i].name), kUTF8Encoding, 16, y);
 			pd->graphics->drawText(r, strlen(r), kUTF8Encoding, 218, y);
-			if (e == D_PENDIENTE || e == D_PROBANDO) continue;
-			con_numero(ms, "", prueba[i].ms);
+			if (e == D_PENDING || e == D_TRYING) continue;
+			with_number(ms, "", checks[i].ms);
 			strcat(ms, " ms");
 			pd->graphics->drawText(ms, strlen(ms), kUTF8Encoding, 315, y);
 		}
-		centrado(fuente, diag_i < PRUEBAS ? T("Comprobando la red", "Checking the network", "ネットワークを確認中") : T("Listo. B para volver", "Done. B to go back", "完了。Bで戻る"), 212);
+		centered(font, diag_i < CHECKS ? T("Comprobando la red", "Checking the network", "ネットワークを確認中") : T("Listo. B para volver", "Done. B to go back", "完了。Bで戻る"), 212);
 		return;
 	}
-	bola(200, estado == EMPAREJAR ? 62 : 104, (ahora() % 1000000) / 1000.0f);
-	const char* pie = texto_estado();
-	if (estado == CONECTANDO && red != RED_NEGADA) { centrado(fuente, pie, 188); pie = diag_pedido ? T("Un momento", "One moment", "お待ちください") : T("A para comprobar la red", "A to check the network", "Aでネットワークを確認"); }
-	if (estado == EMPAREJAR) { centrado(fuente_grande, codigo, 130); pie = T("Escríbelo en Orbot, en tu ordenador", "Type it in Orbot on your computer", "PCのOrbotに入力してください"); }
-	char corto[96];
-	centrado(fuente, recortar(pie, 384, corto), 212);
-	if (hay_pista()) dibujar_pista(217);
+	ball(200, state == PAIRING ? 62 : 104, (now() % 1000000) / 1000.0f);
+	const char* footer = state_text();
+	if (state == CONNECTING && net != NETWORK_DENIED) { centered(font, footer, 188); footer = diag_requested ? T("Un momento", "One moment", "お待ちください") : T("A para comprobar la red", "A to check the network", "Aでネットワークを確認"); }
+	if (state == PAIRING) { centered(font_large, code, 130); footer = T("Escríbelo en Orbot, en tu ordenador", "Type it in Orbot on your computer", "PCのOrbotに入力してください"); }
+	char clipped[96];
+	centered(font, shorten(footer, 384, clipped), 212);
+	if (has_hint()) draw_hint(217);
 }
 
-// ---------- Bucle ----------
+// ---------- Loop ----------
 
 #ifdef ORBOT_DEMO
-static float demo_giro;
-static int demo_fin, demo_libre;
-static void demo(PDButtons* dado, PDButtons* suelto) { // guion: h historial, b/s bajar/subir, a, v volver, g hablar, G hablar sin esperar, n nueva, i pantalla de idioma, l izquierda, t texto, r/f manivela, . esperar
-	static int paso = 0, cuando = 0, foto = 0, ultimo = -1, i = 0;
-	const char* guion = getenv("ORBOT_GUION") ? getenv("ORBOT_GUION") : "g";
-	if (estado == CONECTANDO && motivo[0] && red != RED_DIAG && getenv("ORBOT_DIAG")) *dado |= kButtonA;
-	demo_giro = 0;
-	if (paso == 0 && (estado == LISTA || demo_libre || getenv("ORBOT_SIN_RED")) && permiso_mic != MIC_PIDIENDO && !cargando && (!aviso[0] || demo_libre) && !getenv("ORBOT_QUIETO") && ahora() > cuando) {
-		cuando = ahora() + 700;
-		switch (guion[i]) {
-			case 0: paso = 9; demo_fin = 1; break;
-			case 'h': abrir_historial(); i++; break;
-			case 'b': *dado |= kButtonDown; i++; break;
-			case 's': *dado |= kButtonUp; i++; break;
-			case 'a': *dado |= kButtonA; i++; break;
-			case 'v': *dado |= kButtonB; i++; break;
-			case 'n': charla_con(motor); i++; break;
-			case 'i': abrir_idioma(NULL); i++; break;
-			case 'l': *dado |= kButtonLeft; i++; break;
-			case 't': cambiar_modo(NULL); i++; break;
-			case 'r': demo_giro = -120; i++; break;
-			case 'f': demo_giro = 120; i++; break;
-			case 'G': demo_libre = 1; // sin esperar la respuesta
-			case 'g': *dado |= kButtonA; paso = 1; i++; break;
+static float demo_turn;
+static int demo_end, demo_free;
+static void demo(PDButtons* pressed, PDButtons* released) { // script: h history, b/s down/up, a, v back, g talk, G talk without waiting, n new, i language screen, l left, t text, r/f crank, . wait
+	static int step = 0, when = 0, shot = 0, last = -1, i = 0;
+	const char* script = getenv("ORBOT_SCRIPT") ? getenv("ORBOT_SCRIPT") : "g";
+	if (state == CONNECTING && reason[0] && net != NETWORK_DIAG && getenv("ORBOT_DIAG")) *pressed |= kButtonA;
+	demo_turn = 0;
+	if (step == 0 && (state == READY || demo_free || getenv("ORBOT_OFFLINE")) && mic_permission != MIC_ASKING && !loading && (!notice[0] || demo_free) && !getenv("ORBOT_IDLE") && now() > when) {
+		when = now() + 700;
+		switch (script[i]) {
+			case 0: step = 9; demo_end = 1; break;
+			case 'h': open_history(); i++; break;
+			case 'b': *pressed |= kButtonDown; i++; break;
+			case 's': *pressed |= kButtonUp; i++; break;
+			case 'a': *pressed |= kButtonA; i++; break;
+			case 'v': *pressed |= kButtonB; i++; break;
+			case 'n': chat_with(engine); i++; break;
+			case 'i': open_languages(NULL); i++; break;
+			case 'l': *pressed |= kButtonLeft; i++; break;
+			case 't': change_mode(NULL); i++; break;
+			case 'r': demo_turn = -120; i++; break;
+			case 'f': demo_turn = 120; i++; break;
+			case 'G': demo_free = 1; // without waiting for the answer
+			case 'g': *pressed |= kButtonA; step = 1; i++; break;
 			default: i++;
 		}
 	}
-	else if (paso == 1 && estado == ESCUCHA && !demo_voz) { *suelto |= kButtonA; paso = demo_libre ? 0 : 2; cuando = ahora() + 500; }
-	else if (paso == 2 && ahora() > cuando && estado == LISTA) { paso = 0; cuando = ahora() + 600; }
-	int clave = eligiendo ? 7 : historial ? 8 : viendo_texto() ? 9 : (int)estado;
-	int cada = getenv("ORBOT_FOTO_MS") ? atoi(getenv("ORBOT_FOTO_MS")) : 700;
-	if (clave != ultimo || ahora() / cada != foto) {
-		foto = ahora() / cada; ultimo = clave;
-		char n[256]; snprintf(n, sizeof n, ORBOT_DEMO "/foto-%d-%06d.pbm", clave, ahora() % 1000000);
+	else if (step == 1 && state == LISTENING && !demo_voice) { *released |= kButtonA; step = demo_free ? 0 : 2; when = now() + 500; }
+	else if (step == 2 && now() > when && state == READY) { step = 0; when = now() + 600; }
+	int key = choosing ? 7 : history ? 8 : showing_text() ? 9 : (int)state;
+	int every = getenv("ORBOT_SHOT_MS") ? atoi(getenv("ORBOT_SHOT_MS")) : 700;
+	if (key != last || now() / every != shot) {
+		shot = now() / every; last = key;
+		char n[256]; snprintf(n, sizeof n, ORBOT_DEMO "/shot-%d-%06d.pbm", key, now() % 1000000);
 		FILE* f = fopen(n, "wb"); if (!f) return;
 		fprintf(f, "P4\n400 240\n");
 		uint8_t* m = pd->graphics->getDisplayFrame();
@@ -1169,95 +1170,104 @@ static void demo(PDButtons* dado, PDButtons* suelto) { // guion: h historial, b/
 }
 #endif
 
-static int actualizar(void* ud) {
-	PDButtons puesto, dado, suelto;
-	pd->system->getButtonState(&puesto, &dado, &suelto);
+static int update(void* ud) {
+	PDButtons held, pressed, released;
+	pd->system->getButtonState(&held, &pressed, &released);
 #ifdef ORBOT_DEMO
-	demo(&dado, &suelto);
-	if (estado == ESCUCHA) demo_micro();
+	demo(&pressed, &released);
+	if (state == LISTENING) demo_mic();
 #endif
-	atender_red();
+	run_network();
 
-	if (red == RED_DIAG) {
-		if ((dado & kButtonB) && diag_i >= PRUEBAS) red = RED_LIBRE;
-		historial = eligiendo = 0;
-		dado = 0;
+	if (net == NETWORK_DIAG) {
+		if ((pressed & kButtonB) && diag_i >= CHECKS) net = NETWORK_IDLE;
+		history = choosing = 0;
+		pressed = 0;
 	}
-	float giro = pd->system->getCrankChange();
+	float turn = pd->system->getCrankChange();
 #ifdef ORBOT_DEMO
-	giro = demo_giro;
+	turn = demo_turn;
 #endif
-	if (historial || eligiendo) {
-		int k = filas_giradas(giro, (dado & kButtonDown ? 1 : 0) - (dado & kButtonUp ? 1 : 0));
-		if (eligiendo) {
-			idioma_elegido += k;
-			if (idioma_elegido < 0) idioma_elegido = 0;
-			if (idioma_elegido >= IDIOMAS) idioma_elegido = IDIOMAS - 1;
-			if (dado & kButtonA) cambiar_idioma(idioma_elegido);
-			else if (dado & (kButtonB | kButtonLeft)) eligiendo = 0;
-			dado = 0;
-		} else if (k) { elegida += k; confirmar = 0; }
-		if (dado & kButtonA) elegir();
-		else if (dado & (kButtonB | kButtonLeft)) historial = 0;
-		dado = puesto = 0;
-		giro = 0;
+	if (history || choosing) {
+		int k = cranked_rows(turn, (pressed & kButtonDown ? 1 : 0) - (pressed & kButtonUp ? 1 : 0));
+		if (choosing) {
+			selected_language += k;
+			if (selected_language < 0) selected_language = 0;
+			if (selected_language >= LANGUAGES) selected_language = LANGUAGES - 1;
+			if (pressed & kButtonA) change_language(selected_language);
+			else if (pressed & (kButtonB | kButtonLeft)) choosing = 0;
+			pressed = 0;
+		} else if (k) { selected += k; confirming = 0; }
+		if (pressed & kButtonA) choose();
+		else if (pressed & (kButtonB | kButtonLeft)) history = 0;
+		pressed = held = 0;
+		turn = 0;
 	}
-	if ((dado & kButtonLeft) && red != RED_DIAG && estado != ESCUCHA && estado != EMPAREJAR) { abrir_historial(); dado = 0; }
-	if ((dado & kButtonA) && estado == CONECTANDO) diag_pedido = 1;
-	if (dado & kButtonA) empezar();
-	if (estado == ESCUCHA) {
-		subir_micro(0);
-		if ((suelto & kButtonA) || ahora() - desde > 85000) terminar();
+	if ((pressed & kButtonLeft) && net != NETWORK_DIAG && state != LISTENING && state != PAIRING) { open_history(); pressed = 0; }
+	if ((pressed & kButtonA) && state == CONNECTING) diag_requested = 1;
+	if (pressed & kButtonA) start_talking();
+	if (state == LISTENING) {
+		send_mic(0);
+		if ((released & kButtonA) || now() - since > 85000) stop_talking();
 	}
-	if (dado & kButtonB) interrumpir();
+	if (pressed & kButtonB) interrupt();
 
-	int flecha = (puesto & kButtonDown ? 8 : 0) - (puesto & kButtonUp ? 8 : 0);
-	if (viendo_texto() && (giro != 0 || flecha)) {
-		if (giro != 0) { manivela_viva = 0; sucio = 1; }
-		bajada += giro * 0.8f + flecha;
-		seguir = bajada >= alto + 10 - ALTO_VISTA - 4;
+	int arrow = (held & kButtonDown ? 8 : 0) - (held & kButtonUp ? 8 : 0);
+	if (showing_text() && (turn != 0 || arrow)) {
+		if (turn != 0) { crank_alive = 0; dirty = 1; }
+		scroll += turn * 0.8f + arrow;
+		follow = scroll >= height + 10 - VIEW_HEIGHT - 4;
 	}
 
-	if (estado == LISTA && aviso[0] && ahora() - desde > 4000) avisar("");
-	if (estado == PIENSA && sonando) pasar_a(HABLA);
-	if ((estado == PIENSA || estado == HABLA) && fin_voz && !sonando && !vaciar && !cola_usado(&voz)) { avisar(""); pasar_a(LISTA); }
-	if (estado == PIENSA && ahora() - desde > 330000) red = RED_ROTA;
+	if (state == READY && notice[0] && now() - since > 4000) notify("");
+	if (state == THINKING && playing) set_state(SPEAKING);
+	if ((state == THINKING || state == SPEAKING) && voice_ended && !playing && !flush && !queue_used(&voice)) { notify(""); set_state(READY); }
+	if (state == THINKING && now() - since > 330000) net = NETWORK_BROKEN;
 
-	static int despierta = -1;
-	int activa = estado == ESCUCHA || estado == PIENSA || estado == HABLA || estado == EMPAREJAR;
-	if (activa != despierta) pd->system->setAutoLockDisabled(despierta = activa);
+	static int awake = -1;
+	int active = state == LISTENING || state == THINKING || state == SPEAKING || state == PAIRING;
+	if (active != awake) pd->system->setAutoLockDisabled(awake = active);
 
-	dibujar();
+	draw();
 	return 1;
 }
 
-static void cargar_ajustes(void) {
+// Up to 0.9 the files had Spanish names
+static void rename_old_files(void) {
+	static const char* const names[][2] = { { "semilla.bin", "seed.bin" }, { "pareja.bin", "pairing.bin" }, { "idioma.txt", "language.txt" }, { "modo.txt", "mode.txt" }, { "servidor.txt", "server.txt" } };
+	for (int i = 0; i < (int)(sizeof names / sizeof *names); i++) {
+		SDFile* f = pd->file->open(names[i][1], kFileReadData);
+		if (f) pd->file->close(f); else pd->file->rename(names[i][0], names[i][1]);
+	}
+}
+
+static void load_settings(void) {
 	char b[96];
 	uint8_t d[96] = { 0 };
-	SDFile* f = pd->file->open("servidor.txt", kFileRead | kFileReadData); // dirección del puente; la carpeta Data manda
+	SDFile* f = pd->file->open("server.txt", kFileRead | kFileReadData); // bridge address; the Data folder wins
 	if (f) {
 		int n = pd->file->read(f, b, sizeof b - 1);
 		pd->file->close(f);
 		b[n > 0 ? n : 0] = 0;
-		char* dos = strchr(b, ':');
-		if (dos) { *dos = 0; puerto = atoi(dos + 1); }
+		char* colon = strchr(b, ':');
+		if (colon) { *colon = 0; port = atoi(colon + 1); }
 		b[strcspn(b, "\r\n ")] = 0;
-		b[sizeof servidor - 1] = 0;
-		strcpy(servidor, b);
+		b[sizeof server - 1] = 0;
+		strcpy(server, b);
 	}
-	modo_texto = leer_ajuste("modo.txt", 0);
-	idioma = leer_ajuste("ingles.txt", 1) ? INGLES : ESPANOL; // el de la 0.8
-	f = pd->file->open("idioma.txt", kFileReadData);
+	text_mode = read_setting("mode.txt", 0);
+	language = read_setting("ingles.txt", 1) ? ENGLISH : SPANISH; // the one from 0.8
+	f = pd->file->open("language.txt", kFileReadData);
 	if (f) {
 		int n = pd->file->read(f, b, 2);
 		pd->file->close(f);
-		for (int i = 0; i < IDIOMAS; i++) if (n == 2 && !memcmp(b, idiomas[i].codigo, 2)) idioma = i;
+		for (int i = 0; i < LANGUAGES; i++) if (n == 2 && !memcmp(b, languages[i].code, 2)) language = i;
 	}
-	f = pd->file->open("semilla.bin", kFileReadData);
-	if (f) { pd->file->read(f, d, 32); pd->file->close(f); mezclar(d, 32); }
-	f = pd->file->open("pareja.bin", kFileReadData);
+	f = pd->file->open("seed.bin", kFileReadData);
+	if (f) { pd->file->read(f, d, 32); pd->file->close(f); mix(d, 32); }
+	f = pd->file->open("pairing.bin", kFileReadData);
 	if (f) {
-		if (pd->file->read(f, d, 96) == 96) { memcpy(clave_mac, d, 32); memcpy(sala, d + 32, 32); memcpy(ficha, d + 64, 32); }
+		if (pd->file->read(f, d, 96) == 96) { memcpy(computer_key, d, 32); memcpy(room, d + 32, 32); memcpy(token, d + 64, 32); }
 		pd->file->close(f);
 	}
 }
@@ -1265,19 +1275,20 @@ static void cargar_ajustes(void) {
 #ifdef _WINDLL
 __declspec(dllexport)
 #endif
-int eventHandler(PlaydateAPI* playdate, PDSystemEvent evento, uint32_t arg) {
-	if (evento == kEventInit) {
+int eventHandler(PlaydateAPI* playdate, PDSystemEvent event, uint32_t arg) {
+	if (event == kEventInit) {
 		pd = playdate;
-		preparar_dibujo();
-		cargar_ajustes();
+		prepare_drawing();
+		rename_old_files();
+		load_settings();
 		pd->display->setRefreshRate(30);
-		pd->sound->addSource(al_altavoz, NULL, 0);
-		menu_texto = pd->system->addCheckmarkMenuItem(titulo_texto(), modo_texto, cambiar_modo, NULL);
-		menu_idiomas = pd->system->addMenuItem(titulo_idiomas(), abrir_idioma, NULL);
-		pd->system->setUpdateCallback(actualizar, NULL);
-	} else if (evento == kEventLock || evento == kEventTerminate) {
-		if (estado == ESCUCHA) callar_micro(); else interrumpir();
-		if (evento == kEventTerminate) { parar_micro(); if (con) { pd->network->tcp->close(con); con = NULL; } }
+		pd->sound->addSource(on_speaker, NULL, 0);
+		menu_text = pd->system->addCheckmarkMenuItem(text_mode_title(), text_mode, change_mode, NULL);
+		menu_languages = pd->system->addMenuItem(languages_title(), open_languages, NULL);
+		pd->system->setUpdateCallback(update, NULL);
+	} else if (event == kEventLock || event == kEventTerminate) {
+		if (state == LISTENING) drop_mic(); else interrupt();
+		if (event == kEventTerminate) { stop_mic(); if (conn) { pd->network->tcp->close(conn); conn = NULL; } }
 	}
 	return 0;
 }

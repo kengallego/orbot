@@ -1,185 +1,185 @@
 <div align="center">
 
-<img src="docs/tarjeta.gif" width="420" alt="La tarjeta de Orbot en la Playdate: la primera O es una bola que respira">
+<img src="docs/card.gif" width="420" alt="Orbot's card on the Playdate: the first O is a ball that breathes">
 
-**Habla con Claude o con Codex desde una Playdate.**
+**Talk to Claude or Codex from a Playdate.**
 
-Mantén A, pregunta en voz alta y escucha la respuesta. En inglés, español y japonés.
+Hold A, ask out loud and listen to the answer. In English, Spanish and Japanese.
 
-[**Descargar**](../../releases/latest) · [Instalar](#instalar) · [Usar](#usar) · [Seguridad](#seguridad) · [Desarrollo](#desarrollo)
+[**Download**](../../releases/latest) · [Install](#install) · [Use](#use) · [Security](#security) · [Development](#development)
 
 </div>
 
-La consola graba y reproduce. Tu ordenador transcribe, pregunta a **Claude Code** o a **Codex** con tu propia sesión, y lee la
-respuesta en voz alta. No hay cuentas nuevas ni claves de API: cada persona usa su ordenador y su suscripción.
+The console records and plays. Your computer transcribes, asks **Claude Code** or **Codex** through your own session, and reads
+the answer aloud. No new accounts and no API keys: everyone uses their own computer and their own subscription.
 
 <div align="center">
-<img src="docs/demo.gif" width="400" alt="Una pregunta completa: la bola espera, escucha, piensa y responde">
+<img src="docs/demo.gif" width="400" alt="A complete question: the ball waits, listens, thinks and answers">
 </div>
 
-## Cómo es
+## What it looks like
 
-La bola cuenta qué está pasando.
+The ball tells you what is going on.
 
-| Esperando | Te escucha |
+| Waiting | Listening |
 |:---:|:---:|
-| <img src="docs/espera.png" width="380" alt="Bola quieta con el texto «Mantén A para hablar»"> | <img src="docs/habla-tu.png" width="380" alt="Bola grande y redonda con el texto «Te escucho»"> |
-| **Piensa** | **Responde** |
-| <img src="docs/piensa.png" width="380" alt="Dos bolas pequeñas que giran con el texto «Pensando»"> | <img src="docs/responde.png" width="380" alt="Bola grande con el borde deformado por la voz"> |
+| <img src="docs/idle.png" width="380" alt="Still ball with the text “Hold A to talk”"> | <img src="docs/listening.png" width="380" alt="Large round ball with the text “Listening”"> |
+| **Thinking** | **Answering** |
+| <img src="docs/thinking.png" width="380" alt="Two small spinning balls with the text “Thinking”"> | <img src="docs/speaking.png" width="380" alt="Large ball with its edge deformed by the voice"> |
 
-| Modo texto | Historial |
+| Text mode | History |
 |:---:|:---:|
-| <img src="docs/texto.png" width="380" alt="La charla en burbujas: la persona a la derecha en negro y la IA a la izquierda"> | <img src="docs/historial.png" width="380" alt="Lista de charlas guardadas de Claude y Codex, con carpeta y antigüedad"> |
-| **Idiomas** | **Emparejar** |
-| <img src="docs/idiomas.png" width="380" alt="Lista de idiomas: English, Español y japonés"> | <img src="docs/codigo.png" width="380" alt="Código de 9 cifras para escribir en el ordenador"> |
+| <img src="docs/text-mode.png" width="380" alt="The chat in bubbles: the person on the right in black and the AI on the left"> | <img src="docs/history.png" width="380" alt="List of saved Claude and Codex chats, with folder and age"> |
+| **Languages** | **Pairing** |
+| <img src="docs/languages.png" width="380" alt="List of languages: English, Spanish and Japanese"> | <img src="docs/pairing.png" width="380" alt="9-digit code to type on the computer"> |
 
-<sub>Capturas de la app de la consola, con una charla de ejemplo.</sub>
+<sub>Screenshots of the console app, with a sample chat.</sub>
 
-## Instalar
+## Install
 
-Hace falta una Playdate con wifi y un ordenador con [Claude Code](https://code.claude.com/docs/en/quickstart) o
-[Codex](https://developers.openai.com/codex/cli) instalado y con la sesión iniciada.
+You need a Playdate with Wi-Fi and a computer with [Claude Code](https://code.claude.com/docs/en/quickstart) or
+[Codex](https://developers.openai.com/codex/cli) installed and signed in.
 
-<img src="docs/ventana.png" width="330" align="right" alt="La ventana de Orbot en el ordenador: código de la Playdate, carpeta y permisos">
+<img src="docs/window.png" width="330" align="right" alt="Orbot's window on the computer: Playdate code, folder and permissions">
 
-**1. En la Playdate.** Descarga `Orbot.pdx.zip` de la [última versión](../../releases/latest), súbelo a
-[play.date/account/sideload](https://play.date/account/sideload/) e instálalo desde Ajustes → Games en la consola.
+**1. On the Playdate.** Download `Orbot.pdx.zip` from the [latest release](../../releases/latest), upload it to
+[play.date/account/sideload](https://play.date/account/sideload/) and install it from Settings → Games on the console.
 
-**2. En el ordenador.** Descarga el tuyo y ábrelo:
+**2. On the computer.** Download yours and open it:
 
-| Sistema | Archivo | Si avisa al abrirlo |
+| System | File | If it warns you on opening |
 |---|---|---|
-| Mac 12 o posterior | `Orbot-Mac.zip` | Ajustes del Sistema → Privacidad y seguridad → Abrir igualmente |
-| Windows 10 o posterior | `Orbot-Windows.exe` | Más información → Ejecutar de todas formas |
-| Linux x86-64 (Ubuntu 22.04, Debian 12 o posterior) | `Orbot-Linux.tar.gz` | — |
+| Mac 12 or later | `Orbot-Mac.zip` | System Settings → Privacy & Security → Open Anyway |
+| Windows 10 or later | `Orbot-Windows.exe` | More info → Run anyway |
+| Linux x86-64 (Ubuntu 22.04, Debian 12 or later) | `Orbot-Linux.tar.gz` | — |
 
-El aviso sale porque los programas no están firmados.
+The warning appears because the programs are not signed.
 
-**3. Elige la carpeta** que podrá ver la IA. La primera vez se descargan las voces: unos 575 MB en un Mac con Apple Silicon,
-190 MB en un Mac con Intel y 360 MB en Windows y Linux.
+**3. Choose the folder** the AI will be able to see. The voices are downloaded the first time: about 575 MB on a Mac with Apple
+Silicon, 190 MB on an Intel Mac and 360 MB on Windows and Linux.
 
-**4. Escribe el código** de 9 cifras que muestra la consola. Solo la primera vez.
+**4. Type the code** of 9 digits shown on the console. Only the first time.
 
-Deja Orbot abierto en el ordenador mientras uses la Playdate.
+Keep Orbot open on the computer while you use the Playdate.
 
 <br clear="right">
 
-## Usar
+## Use
 
-| Control | Qué hace |
+| Control | What it does |
 |---|---|
-| **A** (mantener) | Hablar; al soltar, se envía |
-| **B** | Interrumpir la respuesta, o volver |
-| **Cruceta izquierda** | Abrir el historial |
-| **Manivela** | Recorrer las listas y la charla en modo texto |
+| **A** (hold) | Talk; it is sent when you let go |
+| **B** | Interrupt the answer, or go back |
+| **D-pad left** | Open the history |
+| **Crank** | Scroll through lists and the chat in text mode |
 
-En el menú de la consola:
+In the console's menu:
 
-- **Modo texto**: muestra la charla escrita. Abajo del todo, la vista acompaña al texto nuevo.
-- **Idiomas** (*Languages* en inglés): inglés, por defecto, español o japonés. Cambia lo que entiende, lo que dice y los
-  textos de la consola. El menú lo dibuja el sistema, así que en japonés sigue en inglés.
+- **Text mode**: shows the written chat. At the very bottom, the view follows the new text.
+- **Languages** (*Idiomas* in Spanish): English, the default, Spanish or Japanese. It changes what Orbot understands, what it says
+  and the console's texts. The menu is drawn by the system, so in Japanese it stays in English.
 
-El **historial** reúne las 30 últimas charlas de Claude Code y Codex en la carpeta permitida, también las empezadas en el
-ordenador. Las que no empezó Orbot se continúan en una copia, sin tocar la original. Arriba se empieza una charla nueva con cada
-IA; al final está la opción de conectar con otro ordenador.
+The **history** gathers the last 30 Claude Code and Codex chats in the allowed folder, including those started on the computer.
+The ones Orbot didn't start continue as a copy, leaving the original untouched. At the top you start a new chat with each AI; at the
+end there is the option to connect to another computer.
 
-## Seguridad
+## Security
 
-- **Por defecto no modifica nada.** Claude solo lee la carpeta elegida, sin `.env` ni claves, y busca en internet.
-- Codex trabaja con órdenes dentro de su zona protegida, sin red. Puede **leer** archivos de fuera de la carpeta.
-- **Los cambios se permiten solo desde el ordenador.** Con ellos, los dos escriben únicamente en la carpeta de la charla. Claude
-  no ejecuta órdenes ni toca `.env`; Codex sí puede hacer las dos cosas, dentro de ella.
-- **La charla va cifrada de extremo a extremo** entre la consola y el ordenador. El puente ve cuándo y cuánto se habla, no qué.
-- Las 5 últimas cifras del código no pasan por el puente, y cada fallo lo cambia.
-- La voz se transcribe y se genera en tu ordenador. A la IA le llega el texto.
-- Para olvidar las consolas en un Mac, borra `~/Library/Application Support/Orbot/consolas.json` con Orbot cerrado.
+- **By default it changes nothing.** Claude only reads the chosen folder, without `.env` files or keys, and searches the web.
+- Codex works with commands inside its sandbox, with no network. It can **read** files outside the folder.
+- **Changes can only be allowed from the computer.** With them on, both write only inside the chat's folder. Claude doesn't run
+  commands or touch `.env`; Codex can do both, inside it.
+- **The chat is end-to-end encrypted** between the console and the computer. The bridge sees when and how much you talk, not what.
+- The last 5 digits of the code don't go through the bridge, and every failed attempt changes it.
+- Your voice is transcribed and generated on your computer. The AI receives the text.
+- To forget the paired consoles on a Mac, delete `~/Library/Application Support/Orbot/consoles.json` with Orbot closed.
 
-## Estado
+## Status
 
-| | Comprobado |
+| | Tested |
 |---|---|
-| Playdate | Las versiones hasta la 0.7, en una consola real. Lo posterior, con la consola simulada |
-| Mac | Charla completa con Claude y con Codex en Apple Silicon; Intel, emulado |
-| Linux | Charla completa en un contenedor, con una IA simulada |
-| Windows | Arranca y descarga en un emulador. **Falta probar la ventana, la voz y una charla en un PC real** |
+| Playdate | Versions up to 0.7, on a real console. Everything later, with the simulated console |
+| Mac | Full chat with Claude and with Codex on Apple Silicon; Intel, emulated |
+| Linux | Full chat in a container, with a simulated AI |
+| Windows | Starts and downloads in an emulator. **The window, the voice and a chat on a real PC are still untested** |
 
-Los textos en japonés están sin revisar por alguien que lo hable.
+The Japanese texts haven't been reviewed by a speaker.
 
 ---
 
-## Desarrollo
+## Development
 
 ```mermaid
 flowchart LR
-    P["Playdate<br><code>playdate/</code> · C"] <-->|"WebSocket, cifrado propio"| N["Puente<br><code>puente/</code> · Cloudflare Worker"]
-    N <-->|"WebSocket, TLS"| O["Ordenador<br><code>mac/</code> · Rust"]
-    O --> W["Whisper<br>transcribe"]
-    O --> I["Claude Code<br>o Codex"]
-    O --> V["say, Piper<br>o jbonsai<br>hablan"]
+    P["Playdate<br><code>playdate/</code> · C"] <-->|"WebSocket, own encryption"| N["Bridge<br><code>bridge/</code> · Cloudflare Worker"]
+    N <-->|"WebSocket, TLS"| O["Computer<br><code>computer/</code> · Rust"]
+    O --> W["Whisper<br>transcribes"]
+    O --> I["Claude Code<br>or Codex"]
+    O --> V["say, Piper<br>or jbonsai<br>speak"]
 ```
 
-| Carpeta | Qué hay |
+| Folder | What's in it |
 |---|---|
-| `playdate/` | La app de la consola. `tarjeta.py` dibuja la tarjeta y el icono; `fuente.py`, las letras |
-| `mac/` | El programa del ordenador, para los tres sistemas |
-| `puente/` | El Worker que une los dos, dentro del plan gratuito |
-| `paquetes/` | Lo necesario para empaquetar en Mac, Windows y Linux |
+| `playdate/` | The console app. `card.py` draws the card and the icon; `font.py`, the characters |
+| `computer/` | The computer program, for all three systems |
+| `bridge/` | The Worker that joins the two, within the free plan |
+| `packaging/` | What is needed to package for Mac, Windows and Linux |
 
-### Compilar
+### Build
 
-Hacen falta un Mac, Rust, el [Playdate SDK](https://play.date/dev/) en `~/Developer/PlaydateSDK`, el compilador `arm-none-eabi-gcc`
-y `brew install cmake`.
+You need a Mac, Rust, the [Playdate SDK](https://play.date/dev/) in `~/Developer/PlaydateSDK`, the `arm-none-eabi-gcc` compiler
+and `brew install cmake`.
 
 ```sh
-./construir.sh    # la consola: playdate/Orbot.pdx.zip
-./arrancar.sh     # compila y abre el programa en este Mac
-./publicar.sh     # los tres programas, en publicar/ (necesita Docker)
+./build-console.sh    # the console: playdate/Orbot.pdx.zip
+./run.sh              # builds and opens the program on this Mac
+./package.sh          # the three programs, in dist/ (needs Docker)
 ```
 
-Con `ORBOT_FIRMA="Developer ID Application: …"`, `publicar.sh` firma el de Mac con una cuenta de desarrollo de Apple.
+With `ORBOT_SIGNATURE="Developer ID Application: …"`, `package.sh` signs the Mac one with an Apple developer account.
 
-### Tu propio puente
+### Your own bridge
 
-`puente.txt` tiene la dirección que usan la consola y el ordenador. Para usar otra:
+`bridge.txt` holds the address used by the console and the computer. To use another one:
 
 ```sh
-cd puente && npm install
-npx wrangler dev --port 8792                # en local
+cd bridge && npm install
+npx wrangler dev --port 8792                # locally
 npx wrangler login && npx wrangler deploy
 ```
 
-Escribe en `puente.txt` el dominio que muestre, sin `https://`, y vuelve a compilar la consola y el ordenador.
+Write the domain it shows in `bridge.txt`, without `https://`, and build the console and the computer program again.
 
-### Ajustes
+### Settings
 
-Estas variables mandan sobre la ventana. `orbot --terminal` lo abre sin ella.
+These variables override the window. `orbot --terminal` opens it without one.
 
-| Variable | Qué cambia |
+| Variable | What it changes |
 |---|---|
-| `ORBOT_CARPETA` | Carpeta que puede ver la IA |
-| `ORBOT_CAMBIOS=si` | Permite modificar archivos de esa carpeta |
-| `ORBOT_IA` | `claude` (por defecto) o `codex`, para las charlas nuevas |
-| `ORBOT_MODELO`, `ORBOT_MODELO_CODEX` | El modelo. En Claude, `haiku` por defecto, el más rápido |
-| `ORBOT_VOZ`, `ORBOT_VOZ_INGLES`, `ORBOT_VOZ_JAPONES` | Voces de `say -v '?'` (Mónica, Samantha y Kyoko) o, fuera del Mac, de Piper y un `.htsvoice` en japonés |
-| `ORBOT_IDIOMA` | `es` o `en`, para la ventana |
-| `ORBOT_PUENTE`, `ORBOT_DATOS`, `ORBOT_WHISPER` | Dirección del puente, carpeta de datos y ruta del modelo |
+| `ORBOT_FOLDER` | Folder the AI can see |
+| `ORBOT_CHANGES=yes` | Allows modifying files in that folder |
+| `ORBOT_AI` | `claude` (default) or `codex`, for new chats |
+| `ORBOT_MODEL`, `ORBOT_CODEX_MODEL` | The model. For Claude, `haiku` by default, the fastest |
+| `ORBOT_VOICE_EN`, `ORBOT_VOICE_ES`, `ORBOT_VOICE_JA` | Voices from `say -v '?'` (Samantha, Mónica and Kyoko) or, outside the Mac, from Piper and an `.htsvoice` for Japanese |
+| `ORBOT_LANGUAGE` | `es` or `en`, for the window |
+| `ORBOT_BRIDGE`, `ORBOT_DATA`, `ORBOT_WHISPER` | Bridge address, data folder and model path |
 
-### Pruebas
+### Tests
 
-`cargo test` en `mac/`. `playdate/pruebas/banco.sh carpeta` ejecuta la app real de la consola en el Mac, contra un puente y un Orbot
-abiertos. La carpeta lleva `servidor.txt` (la dirección del puente) y `voz.mulaw`, una pregunta en μ-law a 14.700 Hz.
-`ORBOT_GUION` simula botones (ver `demo` en `main.c`), `ORBOT_QUIETO=1` la deja conectada sin hablar y `ORBOT_FOTO_MS` elige cada
-cuánto guarda una captura.
+`cargo test` in `computer/`. `playdate/tests/bench.sh folder` runs the real console app on the Mac, against a bridge and an Orbot
+that are already open. The folder holds `server.txt` (the bridge address) and `voice.mulaw`, a question in μ-law at 14,700 Hz.
+`ORBOT_SCRIPT` simulates buttons (see `demo` in `main.c`), `ORBOT_IDLE=1` leaves it connected without talking and `ORBOT_SHOT_MS`
+sets how often it saves a screenshot.
 
-## Créditos
+## Credits
 
-- [Whisper](https://github.com/ggml-org/whisper.cpp) (MIT), [Piper](https://github.com/rhasspy/piper) (MIT) y
-  [Monocypher](https://monocypher.org) (CC0 o BSD).
-- Letra Roobert, del Playdate SDK. Letra japonesa [DotGothic16](https://github.com/fontworks-fonts/DotGothic16) (SIL OFL 1.1).
-- Voces: davefx (CC0), LJ Speech (dominio público) y
+- [Whisper](https://github.com/ggml-org/whisper.cpp) (MIT), [Piper](https://github.com/rhasspy/piper) (MIT) and
+  [Monocypher](https://monocypher.org) (CC0 or BSD).
+- Roobert font, from the Playdate SDK. Japanese font [DotGothic16](https://github.com/fontworks-fonts/DotGothic16) (SIL OFL 1.1).
+- Voices: davefx (CC0), LJ Speech (public domain) and
   [HTS voice tohoku-f01](https://github.com/icn-lab/htsvoice-tohoku-f01), © 2015 Ito-Nose Laboratory, Tohoku University
   ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
-- Japonés: [jpreprocess](https://github.com/jpreprocess/jpreprocess), [jbonsai](https://github.com/jpreprocess/jbonsai) y
+- Japanese: [jpreprocess](https://github.com/jpreprocess/jpreprocess), [jbonsai](https://github.com/jpreprocess/jbonsai) and
   NAIST-jdic (BSD).
 
-Orbot es un proyecto personal, sin relación con Panic, Anthropic ni OpenAI.
+Orbot is a personal project, not affiliated with Panic, Anthropic or OpenAI.
