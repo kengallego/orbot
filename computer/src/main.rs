@@ -16,6 +16,7 @@ mod bridge;
 mod service;
 mod session;
 mod window;
+mod texts;
 mod voice;
 
 use std::{

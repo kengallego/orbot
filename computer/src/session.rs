@@ -19,7 +19,7 @@ use crate::{
     ai::{Settings, Chat, Event, Engine},
     language::Language,
     protocol::{MIC_RATE, VOICE_RATE, Frame, to_16k, to_mulaw, encode, decode, split_text},
-    voice::Sentences,
+    voice::Sentences, texts,
 };
 
 const MAX_AUDIO: usize = MIC_RATE * 90;
@@ -104,7 +104,7 @@ async fn converse(app: Arc<App>, input: &mut mpsc::Receiver<Frame>, output: Outp
                     cancel(&mut turn, &chat, None).await?;
                     turn = Some(tokio::spawn(answer(app.clone(), chat.clone(), output.clone(), a, language)));
                 }
-                _ => output.send((b'R', language.pick("Mantén A mientras hablas", "Hold A while you talk", "Aを押しながら話してください").into())).await?,
+                _ => output.send((b'R', language.pick(&texts::HOLD_A).into())).await?,
             },
             b'X' => {
                 audio = None;
@@ -122,6 +122,10 @@ async fn converse(app: Arc<App>, input: &mut mpsc::Receiver<Frame>, output: Outp
             b'I' => {
                 let Some(new) = Language::from_code(&data) else { continue };
                 language = new;
+                tokio::spawn({
+                    let app = app.clone();
+                    async move { app.synth.complete(new).await.inspect_err(|e| eprintln!("Voice: {e:#}")) }
+                });
                 cancel(&mut turn, &chat, None).await?;
                 let mut c = chat.lock().await;
                 c.speak_in(language).await;
@@ -142,7 +146,7 @@ async fn converse(app: Arc<App>, input: &mut mpsc::Receiver<Frame>, output: Outp
                 });
                 match chosen {
                     Some(e) => open(&app, &chat, &output, e, language).await?,
-                    None => output.send((b'R', language.pick("Esa charla ya no está", "That chat is gone", "その会話はもうありません").into())).await?,
+                    None => output.send((b'R', language.pick(&texts::CHAT_GONE).into())).await?,
                 }
             }
             _ => break,
@@ -218,11 +222,11 @@ async fn answer(app: Arc<App>, chat: SharedChat, output: Output, audio: Vec<u8>,
         eprintln!("Turn: {e:#}");
         let t = format!("{e:#}").to_lowercase();
         let notice = if ["limit", "usage"].iter().any(|x| t.contains(x)) {
-            language.pick("Has llegado al límite de uso", "You've hit your usage limit", "使用量の上限に達しました")
+            language.pick(&texts::USAGE_LIMIT)
         } else if ["log in", "login", "auth"].iter().any(|x| t.contains(x)) {
-            language.pick("Inicia sesión en tu ordenador", "Sign in on your computer", "PCでログインしてください")
+            language.pick(&texts::SIGN_IN)
         } else {
-            language.pick("Algo ha fallado en el ordenador", "Something failed on the computer", "PCで問題が発生しました")
+            language.pick(&texts::FAILED)
         };
         let _ = output.send((b'R', notice.into())).await;
     }
@@ -238,13 +242,21 @@ async fn turn(app: &Arc<App>, chat: &SharedChat, output: &Output, audio: Vec<u8>
     })
     .await??;
     if text.is_empty() {
-        output.send((b'R', language.pick("No te he oído bien", "I didn't catch that", "よく聞き取れませんでした").into())).await?;
+        output.send((b'R', language.pick(&texts::NOT_HEARD).into())).await?;
         return Ok(());
     }
     let transcribed = start.elapsed();
     chat.answer_in(spoken);
     for t in split_text(&for_screen(&text), 1024) {
         output.send((b'T', t.into())).await?;
+    }
+
+    if !app.synth.has(spoken) {
+        output.send((b'W', language.pick(&texts::GETTING_VOICE).into())).await?;
+        if let Err(e) = app.synth.complete(spoken).await {
+            eprintln!("Voice: {e:#}"); // this answer is only read
+        }
+        output.send((b'W', vec![])).await?;
     }
 
     // The AI writes, the text is split into sentences and they are read in order, all at once.
@@ -262,9 +274,9 @@ async fn turn(app: &Arc<App>, chat: &SharedChat, output: &Output, audio: Vec<u8>
                     }
                     f.add(&t).into_iter().try_for_each(|x| sentences.send(x))?;
                 }
-                Event::Status((es, en, ja)) => {
+                Event::Status(text) => {
                     f.rest().map_or(Ok(()), |x| sentences.send(x))?;
-                    output.send((b'W', language.pick(es, en, ja).into())).await?;
+                    output.send((b'W', language.pick(&text).into())).await?;
                 }
             }
         }

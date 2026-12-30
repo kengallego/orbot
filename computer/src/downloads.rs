@@ -62,14 +62,31 @@ const TRANSCRIBER: Asset = whisper!(
 const TRANSCRIBER: Asset =
     whisper!("ggml-small-q5_1.bin", 190085487, "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb");
 
-/// Piper (MIT) with freely usable voices: davefx is CC0 and LJ Speech is public domain.
+/// Piper (MIT) with freely usable voices: LJ Speech is public domain, siwis is CC BY 4.0 and the rest are CC0.
+/// The English one comes with the program; the others, the first time their language is used.
 /// Later revisions of the voices changed format and this Piper can't read them.
 #[cfg(not(target_os = "macos"))]
-const VOICES: [Asset; 5] = [
+const VOICES: [Asset; 21] = [
     voice!("es_ES-davefx-medium.onnx", "es/es_ES/davefx/medium/", 63201294, "6658b03b1a6c316ee4c265a9896abc1393353c2d9e1bca7d66c2c442e222a917"),
     voice!("es_ES-davefx-medium.onnx.json", "es/es_ES/davefx/medium/", 4817, "0e0dda87c732f6f38771ff274a6380d9252f327dca77aa2963d5fbdf9ec54842"),
     voice!("en_US-ljspeech-medium.onnx", "en/en_US/ljspeech/medium/", 63531379, "6f52a751e2349abe7a76735eb09dc1875298c77ea2342ffd2fef79ff81b87f22"),
     voice!("en_US-ljspeech-medium.onnx.json", "en/en_US/ljspeech/medium/", 4972, "141d612cc0a95ed7efc1ca936b845c2364967f2e9217c5dbfcf69fc4d6c65860"),
+    voice!("fr_FR-siwis-medium.onnx", "fr/fr_FR/siwis/medium/", 63201294, "641d1ab097da2b81128c076810edb052b385decc8be3381814802a64a73baf99"),
+    voice!("fr_FR-siwis-medium.onnx.json", "fr/fr_FR/siwis/medium/", 4875, "39479916c2db192b5ac9764daddd0c744d83e023ad890c6976c0633ae4df8959"),
+    voice!("de_DE-thorsten-medium.onnx", "de/de_DE/thorsten/medium/", 63201294, "7e64762d8e5118bb578f2eea6207e1a35a8e0c30595010b666f983fc87bb7819"),
+    voice!("de_DE-thorsten-medium.onnx.json", "de/de_DE/thorsten/medium/", 4819, "974adee790533adb273a1ac88f49027d2a1b8f0f2cf4905954a4791e79264e85"),
+    voice!("it_IT-paola-medium.onnx", "it/it_IT/paola/medium/", 63511038, "6fc918b5a0ea6137382833dddfa567bffbe6a5060c02043c87192ee59c04210c"),
+    voice!("it_IT-paola-medium.onnx.json", "it/it_IT/paola/medium/", 7099, "aea19c0a7fce29fbc359b93f10e7902854401e4c95ae2ea328ae516b15d296cf"),
+    voice!("pt_BR-faber-medium.onnx", "pt/pt_BR/faber/medium/", 63201294, "858555e3a064209c57088fe6bd70c4c3dc54d03eaa00c45d5ecaf43a33f95aa7"),
+    voice!("pt_BR-faber-medium.onnx.json", "pt/pt_BR/faber/medium/", 4855, "7e694de195ae3fc36dd732c445eb04fb49b649854893cb5506b978f0d50a1d6f"),
+    voice!("nl_NL-pim-medium.onnx", "nl/nl_NL/pim/medium/", 63516050, "403e58c3675c394f505c2428117bf34cc56e9542dcf6eadbdd3a84706c12e048"),
+    voice!("nl_NL-pim-medium.onnx.json", "nl/nl_NL/pim/medium/", 5037, "08b58456ca00cf77123826b1712758f99d5fd19ddfb7ec7da8e1a715b047f642"),
+    voice!("pl_PL-gosia-medium.onnx", "pl/pl_PL/gosia/medium/", 63201294, "38f66464240ed74f186e6b7dc13c6e3b22e023426299f25c2b3cc9dfa9373fbc"),
+    voice!("pl_PL-gosia-medium.onnx.json", "pl/pl_PL/gosia/medium/", 4814, "1aefb31a9d53ffe44a8163ff73ec833acb7a6253848f6bb0403d8a66f9c7510d"),
+    voice!("tr_TR-fettah-medium.onnx", "tr/tr_TR/fettah/medium/", 63201294, "5d14d5222f36aea2b8fc8dba097fcb18dcf8f5b33e5b2aa76b5e0b44602aa8d7"),
+    voice!("tr_TR-fettah-medium.onnx.json", "tr/tr_TR/fettah/medium/", 4877, "0738ecd770d4102fa967a784ae89f64d846b1b5f104076e410c978fefa70b3e7"),
+    voice!("ru_RU-denis-medium.onnx", "ru/ru_RU/denis/medium/", 63201294, "15fab56e11a097858ee115545d0f697fc2a316c41a291a5362349fb870411b0a"),
+    voice!("ru_RU-denis-medium.onnx.json", "ru/ru_RU/denis/medium/", 4823, "831c860dac0b5073eaa81610a0a638ec23d90a6cf8e5f871b4485c2cec3767c8"),
     // Japanese, for japanese.rs: HTS voice tohoku-f01, © 2015 Ito-Nose Laboratory, Tohoku University (CC BY 4.0)
     Asset {
         name: "tohoku-f01-neutral.htsvoice",
@@ -117,13 +134,47 @@ pub fn complete(data: &Path, with_transcriber: bool, progress: &dyn Fn(u64, u64)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        missing.extend(&VOICES);
-        for (folder, package) in PACKAGES {
-            if !data.join(folder).exists() {
-                missing.push(package);
-            }
+        missing.extend(assets_of("en_US-ljspeech-medium"));
+        if !data.join("piper").exists() {
+            missing.push(&PIPER);
         }
     }
+    fetch(data, missing, progress)
+}
+
+/// The files of a voice, by its name. None if it was put there by the person.
+#[cfg(not(target_os = "macos"))]
+fn assets_of(voice: &str) -> impl Iterator<Item = &'static Asset> {
+    VOICES.iter().filter(move |a| a.name.split_once('.').is_some_and(|(name, _)| name == voice))
+}
+
+/// Japanese doesn't go through Piper and needs a dictionary.
+#[cfg(not(target_os = "macos"))]
+fn is_japanese(data: &Path, voice: &str) -> bool {
+    data.join(format!("{voice}.htsvoice")).exists() || assets_of(voice).any(|a| a.name.ends_with(".htsvoice"))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn has_voice(data: &Path, voice: &str) -> bool {
+    assets_of(voice).all(|a| data.join(a.name).exists()) && (!is_japanese(data, voice) || data.join("naist-jdic").exists())
+}
+
+/// Downloads a voice if it is missing. One at a time: whoever asks for the same one waits for it.
+#[cfg(not(target_os = "macos"))]
+pub fn voice(data: &Path, voice: &str) -> Result<()> {
+    static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    if has_voice(data, voice) {
+        return Ok(());
+    }
+    let mut missing: Vec<&Asset> = assets_of(voice).collect();
+    if is_japanese(data, voice) && !data.join("naist-jdic").exists() {
+        missing.push(&DICTIONARY);
+    }
+    fetch(data, missing, &|_, _| ())
+}
+
+fn fetch(data: &Path, mut missing: Vec<&Asset>, progress: &dyn Fn(u64, u64)) -> Result<()> {
     missing.retain(|a| !data.join(a.name).exists());
     let total = missing.iter().map(|a| a.bytes).sum();
     let mut before = 0;

@@ -12,7 +12,10 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use crate::{platform, language::Language};
+use crate::{
+    language::{Language, Text},
+    platform, texts,
+};
 
 /// Coding takes time: a step can spend minutes without saying anything. The console waits a little longer.
 const MAX_SILENCE: Duration = Duration::from_secs(300);
@@ -103,7 +106,7 @@ pub const NOTE: &str = "\n\n<orbot>";
 pub enum Event {
     Text(String),
     /// In Spanish, English and Japanese.
-    Status((&'static str, &'static str, &'static str)),
+    Status(Text),
 }
 
 struct Process {
@@ -182,7 +185,7 @@ impl Chat {
     }
 
     pub async fn ask(&mut self, text: &str, events: UnboundedSender<Event>) -> Result<()> {
-        let note = self.settings.language.pick("Desde ahora responde en español.", "From now on, answer in English.", "これからは日本語で答えてください。");
+        let note = self.settings.language.pick(&texts::ANSWER_IN);
         let text = if self.remind_language { format!("{text}{NOTE}{note}</orbot>") } else { text.to_owned() };
         let result = match self.engine {
             Engine::Claude => self.ask_claude(&text, events).await,
@@ -218,12 +221,12 @@ impl Chat {
             let event = match e["type"].as_str() {
                 Some("content_block_start") if block["type"] == "tool_use" => {
                     Event::Status(match block["name"].as_str().unwrap_or_default() {
-                        "Read" => ("Leyendo", "Reading", "読んでいます"),
-                        "Glob" => ("Buscando archivos", "Finding files", "ファイルを探しています"),
-                        "Grep" => ("Buscando en archivos", "Searching files", "ファイルを検索中"),
-                        "Edit" | "Write" => ("Cambiando archivos", "Changing files", "ファイルを変更中"),
-                        "WebSearch" => ("Buscando en internet", "Searching the web", "ウェブを検索中"),
-                        _ => ("Trabajando", "Working", "作業中"),
+                        "Read" => texts::READING,
+                        "Glob" => texts::FINDING_FILES,
+                        "Grep" => texts::SEARCHING_FILES,
+                        "Edit" | "Write" => texts::CHANGING_FILES,
+                        "WebSearch" => texts::SEARCHING_WEB,
+                        _ => texts::WORKING,
                     })
                 }
                 Some("content_block_start") if block["type"] == "text" && has_text => Event::Text("\n".into()),
@@ -274,10 +277,10 @@ impl Chat {
                     Event::Text(text)
                 }
                 ("item.started", "command_execution") => {
-                    Event::Status(if self.settings.changes { ("Trabajando", "Working", "作業中") } else { ("Mirando archivos", "Looking at files", "ファイルを確認中") })
+                    Event::Status(if self.settings.changes { texts::WORKING } else { texts::LOOKING_AT_FILES })
                 }
-                ("item.started" | "item.completed", "file_change") => Event::Status(("Cambiando archivos", "Changing files", "ファイルを変更中")),
-                ("item.started", "web_search") => Event::Status(("Buscando en internet", "Searching the web", "ウェブを検索中")),
+                ("item.started" | "item.completed", "file_change") => Event::Status(texts::CHANGING_FILES),
+                ("item.started", "web_search") => Event::Status(texts::SEARCHING_WEB),
                 _ => continue,
             };
             let _ = events.send(event);
@@ -294,9 +297,18 @@ impl Chat {
     }
 
     fn instructions(&self) -> String {
-        let i = self.settings.language;
-        let permission = if self.settings.changes { i.pick(CHANGE_ES, CHANGE_EN, CHANGE_JA) } else { i.pick(READ_ES, READ_EN, READ_JA) };
-        format!("{}\n{permission}", i.pick(VOICE_ES, VOICE_EN, VOICE_JA))
+        let language = self.settings.language;
+        let (voice, read, change) = match language {
+            Language::Spanish => (VOICE_ES, READ_ES, CHANGE_ES),
+            Language::Japanese => (VOICE_JA, READ_JA, CHANGE_JA),
+            _ => (VOICE_EN, READ_EN, CHANGE_EN),
+        };
+        // The rest are named in English and, so that the first sentence isn't in English either, reminded in their own.
+        let mut text = format!("{voice}\n{}", if self.settings.changes { change } else { read }).replace("Answer in English", &format!("Answer in {language:?}"));
+        if !matches!(language, Language::English | Language::Spanish | Language::Japanese) {
+            text = format!("{}\n{}", text.replace(", such as \"Let me check\"", ""), language.pick(&texts::ANSWER_IN));
+        }
+        text
     }
 
     /// Without personal settings or connectors, without running commands and without leaving the folder.

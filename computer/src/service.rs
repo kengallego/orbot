@@ -17,7 +17,7 @@ use tokio::{sync::Notify, time::sleep};
 use crate::{
     App, cipher, consoles, downloads, pairing, platform, history,
     ai::{self, Engine},
-    language::ui_text,
+    language::{Language, ui_text},
     bridge, voice,
 };
 
@@ -199,7 +199,7 @@ impl Service {
             return Ok(None);
         }
 
-        let synth = voice::Synth::new(&self.data, ["ORBOT_VOICE_ES", "ORBOT_VOICE_EN", "ORBOT_VOICE_JA"].map(variable));
+        let synth = voice::Synth::new(&self.data, Language::ALL.map(|l| variable(&format!("ORBOT_VOICE_{}", l.code().to_uppercase()))));
         let transcriber = match transcriber {
             Some(o) => o.clone(),
             None => {

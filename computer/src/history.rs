@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::{
     ai::{Engine, NOTE},
-    language::Language,
+    language::Language, texts,
 };
 
 const LISTED: usize = 30;
@@ -239,11 +239,11 @@ impl Entry {
 fn ago(t: SystemTime, language: Language) -> String {
     let min = t.elapsed().unwrap_or_default().as_secs() / 60;
     match min {
-        0 => language.pick("ahora", "now", "今").into(),
-        1..60 => format!("{min}{}", language.pick(" min", " min", "分前")),
-        60..1440 => format!("{}{}", min / 60, language.pick(" h", " h", "時間前")),
-        1440..2880 => language.pick("ayer", "yesterday", "昨日").into(),
-        _ => format!("{}{}", min / 1440, language.pick(" días", " days", "日前")),
+        0 => language.pick(&texts::NOW).into(),
+        1..60 => format!("{min}{}", language.pick(&texts::MINUTES)),
+        60..1440 => format!("{}{}", min / 60, language.pick(&texts::HOURS)),
+        1440..2880 => language.pick(&texts::YESTERDAY).into(),
+        _ => format!("{}{}", min / 1440, language.pick(&texts::DAYS)),
     }
 }
 
