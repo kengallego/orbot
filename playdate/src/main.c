@@ -4,14 +4,12 @@
 #include <string.h>
 #include "pd_api.h"
 #include "monocypher.h"
+#include "texts.h"
 
 static PlaydateAPI* pd;
 
-// Screen and voice language. To add another: here, one more text in each T() and computer/src/language.rs.
-enum { ENGLISH, SPANISH, JAPANESE, LANGUAGES };
-static const struct { const char *code, *name; } languages[LANGUAGES] = { { "en", "English" }, { "es", "Español" }, { "ja", "日本語" } };
-static int language = ENGLISH;
-static const char* T(const char* es, const char* en, const char* ja) { return language == JAPANESE ? ja : language == SPANISH ? es : en; }
+static int language = ENGLISH; // of the texts, and of the voice when it isn't clear which one is spoken
+static const char* T(int t) { return texts[language][t] ? texts[language][t] : texts[ENGLISH][t]; }
 
 // ---------- Audio queues (one thread writes and another reads) ----------
 
@@ -130,7 +128,8 @@ static int char_at(int i) { // Unicode code of the character starting at i
 	const uint8_t* c = (const uint8_t*)chat + i;
 	return i + 2 < chat_n && *c >= 0xe0 && *c < 0xf0 ? (c[0] & 15) << 12 | (c[1] & 63) << 6 | (c[2] & 63) : *c;
 }
-static int cannot_start(int u) { // Japanese marks that can't start a line
+static int spaced(int u) { return u < 0x2e80 || (u >= 0xac00 && u < 0xd7a4); } // its words are separated by spaces, unlike Chinese and Japanese
+static int cannot_start(int u) { // Chinese and Japanese marks that can't start a line
 	static const uint16_t signs[] = { 0x3001, 0x3002, 0xff0c, 0xff0e, 0x30fb, 0xff1a, 0xff1b, 0xff1f, 0xff01, 0x30fc, 0x3005, 0x300d, 0x300f, 0x3011, 0x3015, 0x3009, 0x300b, 0xff09, 0xff3d, 0xff5d, 0xff5e, 0x301c,
 		0x3041, 0x3043, 0x3045, 0x3047, 0x3049, 0x3063, 0x3083, 0x3085, 0x3087, 0x30a1, 0x30a3, 0x30a5, 0x30a7, 0x30a9, 0x30c3, 0x30e3, 0x30e5, 0x30e7 };
 	for (int i = 0; i < (int)(sizeof signs / sizeof *signs); i++) if (signs[i] == u) return 1;
@@ -138,10 +137,10 @@ static int cannot_start(int u) { // Japanese marks that can't start a line
 }
 static int opens(int u) { return u == 0x300c || u == 0x300e || u == 0x3010 || u == 0xff08; }
 
-static int chunk_end(int q) { // where the unbreakable part ends: a word or, in Japanese, a character
+static int chunk_end(int q) { // where the unbreakable part ends: a word or, in Chinese and Japanese, a character
 	while (q < chat_n && chat[q] == ' ') q++;
-	if (char_at(q) < 0x2e80) while (q < chat_n && chat[q] != ' ' && chat[q] != '\n' && char_at(q) < 0x2e80) q++;
-	else { while (opens(char_at(q))) q += 3; if (char_at(q) >= 0x2e80) q += 3; }
+	if (spaced(char_at(q))) while (q < chat_n && chat[q] != ' ' && chat[q] != '\n' && ((chat[q] & 0xc0) == 0x80 || spaced(char_at(q)))) q++;
+	else { while (opens(char_at(q))) q += 3; if (!spaced(char_at(q))) q += 3; }
 	while (q < chat_n && cannot_start(char_at(q))) q += 3;
 	return q < chat_n ? q : chat_n;
 }
@@ -202,7 +201,7 @@ static void add_text(int who, const char* t, int n) {
 
 // ---------- History; see computer/src/history.rs ----------
 
-typedef struct { char engine, id[40], when[12], folder[28], title[76]; } Saved;
+typedef struct { char engine, id[40], when[24], folder[28], title[76]; } Saved;
 static Saved saved[30];
 static char engines[4] = ""; // 'c' Claude, 'x' Codex
 static char engine = 'c';
@@ -258,7 +257,7 @@ static void fail(const char* t, int number) { with_number(reason, t, number); ne
 
 static void frame(int kind, const uint8_t* a, int na, const uint8_t* b, int nb) { // the client always masks
 	int n = na + nb;
-	if (tx_n + n + 8 > (int)sizeof tx) { fail(T("La conexión va muy lenta", "The connection is too slow", "通信が遅すぎます"), 0); return; }
+	if (tx_n + n + 8 > (int)sizeof tx) { fail(T(T_TOO_SLOW), 0); return; }
 	tx[tx_n++] = 0x80 | kind;
 	if (n < 126) tx[tx_n++] = 0x80 | n;
 	else { tx[tx_n++] = 0x80 | 126; tx[tx_n++] = n >> 8; tx[tx_n++] = n & 255; }
@@ -405,8 +404,8 @@ static void open_message(void) { // the complete message goes decrypted to rx
 	int n = message_n;
 	message_n = 0;
 	if (!encrypted) {
-		if (n != 32) { fail(T("Respuesta no válida", "Invalid answer", "応答が正しくありません"), 0); return; }
-		if (!room[0]) { if (!try_code(message)) fail(T("Respuesta no válida", "Invalid answer", "応答が正しくありません"), 0); return; }
+		if (n != 32) { fail(T(T_INVALID_ANSWER), 0); return; }
+		if (!room[0]) { if (!try_code(message)) fail(T(T_INVALID_ANSWER), 0); return; }
 		agree_key(message);
 		send_frame('H', token, (int)strlen(token));
 		return;
@@ -415,7 +414,7 @@ static void open_message(void) { // the complete message goes decrypted to rx
 	memcpy(nonce, &received, 8);
 	received++;
 	n -= 16;
-	if (n < 3 || crypto_aead_unlock(rx + rx_n, message + n, down_key, nonce, NULL, 0, message, n)) { fail(room[0] ? T("La clave no coincide", "The key doesn't match", "鍵が一致しません") : T("Ese código no valía", "That code didn't work", "コードが無効でした"), 0); return; }
+	if (n < 3 || crypto_aead_unlock(rx + rx_n, message + n, down_key, nonce, NULL, 0, message, n)) { fail(room[0] ? T(T_WRONG_KEY) : T(T_WRONG_CODE), 0); return; }
 	rx_n += n;
 }
 
@@ -435,7 +434,7 @@ static void on_mic_permission(bool allowed, void* ud) { mic_permission = allowed
 static void request_mic(void) { // required since system 3.1
 	if (mic_permission != MIC_UNASKED) return;
 	mic_permission = MIC_ASKING;
-	enum accessReply r = pd->sound->requestMicAccess(T("Orbot te escucha solo mientras mantienes A.", "Orbot only listens while you hold A.", "Orbot only listens while you hold A."), on_mic_permission, NULL);
+	enum accessReply r = pd->sound->requestMicAccess(T(T_WHY_MIC), on_mic_permission, NULL);
 	if (r != kAccessAsk) mic_permission = r == kAccessAllow ? MIC_ALLOWED : MIC_DENIED;
 }
 
@@ -449,7 +448,7 @@ static void stop_mic(void) {
 static void on_close(TCPConnection* c, PDNetErr e) { if (c == conn) closed = 1; }
 static void on_open(TCPConnection* c, PDNetErr e, void* ud) {
 	if (c != conn) return;
-	if (e != NET_OK) { fail(T("Sin conexión: error", "No connection: error", "接続できません: エラー"), e); return; }
+	if (e != NET_OK) { fail(T(T_NO_CONNECTION_ERROR), e); return; }
 	net = NETWORK_HANDSHAKE;
 	last_data = now();
 	greet();
@@ -522,15 +521,15 @@ static void unpack(const uint8_t* d, int n) { // network bytes → HTTP greeting
 			if (greeting_end < 4) continue;
 			int http_status = greeting_n > 12 ? atoi(greeting + 9) : 0;
 			if (http_status == 101) { net = NETWORK_OPEN; last_ping = now(); if (room[0]) offer_key(); else { reason[0] = 0; set_state(PAIRING); } }
-			else if (http_status == 404) fail(T("Abre Orbot en tu ordenador", "Open Orbot on your computer", "PCでOrbotを開いてください"), 0);
-			else if (http_status == 409) fail(T("Buscando otro código", "Getting another code", "別のコードを取得中"), 0);
-			else if (http_status == 429) fail(T("Demasiados intentos", "Too many attempts", "試行回数が多すぎます"), 0);
-			else fail(T("El puente responde", "The bridge answered", "ブリッジの応答:"), http_status);
+			else if (http_status == 404) fail(T(T_OPEN_ORBOT), 0);
+			else if (http_status == 409) fail(T(T_NEW_CODE), 0);
+			else if (http_status == 429) fail(T(T_TOO_MANY_ATTEMPTS), 0);
+			else fail(T(T_BRIDGE_ANSWERED), http_status);
 		} else if (!remaining) {
 			head[head_n++] = d[i++];
 			if (head_n < 2) continue;
 			int length = head[1] & 127, extra = length == 126 ? 2 : 0;
-			if (length == 127 || head[1] & 128 || ((head[0] & 8) && length > 125)) { fail(T("Respuesta no válida", "Invalid answer", "応答が正しくありません"), 0); return; }
+			if (length == 127 || head[1] & 128 || ((head[0] & 8) && length > 125)) { fail(T(T_INVALID_ANSWER), 0); return; }
 			if (head_n < 2 + extra) continue;
 			remaining = extra ? head[2] << 8 | head[3] : length;
 			head_n = control_n = 0;
@@ -540,7 +539,7 @@ static void unpack(const uint8_t* d, int n) { // network bytes → HTTP greeting
 		} else {
 			int k = remaining < n - i ? remaining : n - i;
 			if (head[0] & 8) { memcpy(control + control_n, d + i, k); control_n += k; }
-			else if (message_n + k > (int)sizeof message) { fail(T("Respuesta no válida", "Invalid answer", "応答が正しくありません"), 0); return; }
+			else if (message_n + k > (int)sizeof message) { fail(T(T_INVALID_ANSWER), 0); return; }
 			else { memcpy(message + message_n, d + i, k); message_n += k; }
 			i += k;
 			remaining -= k;
@@ -576,7 +575,7 @@ static void diagnose(void) {
 	const char* s = checks[diag_i].server;
 	int p = checks[diag_i].port, t = checks[diag_i].tls;
 	if (diag_phase == 0) {
-		const char* purpose = T("Comprobar por qué Orbot no conecta.", "Check why Orbot can't connect.", "Check why Orbot can't connect.");
+		const char* purpose = T(T_WHY_CHECK);
 		checks[diag_i].result = diag_result = D_TRYING;
 		diag_permission = 0;
 		diag_phase = 1;
@@ -610,14 +609,14 @@ static void run_network(void) {
 	const struct playdate_tcp* tcp = pd->network->tcp;
 	if (net == NETWORK_PERMISSION) {
 		net = NETWORK_ASKING;
-		enum accessReply r = tcp->requestAccess(server, port, false, T("Orbot habla con la IA de tu ordenador.", "Orbot talks to the AI on your computer.", "Orbot talks to the AI on your computer."), on_permission, NULL);
+		enum accessReply r = tcp->requestAccess(server, port, false, T(T_WHY_NETWORK), on_permission, NULL);
 		if (r == kAccessAllow) net = NETWORK_IDLE;
 		if (r == kAccessDeny) net = NETWORK_DENIED;
 	} else if (net == NETWORK_IDLE) {
 		if (noise_n < 64) return;
 		tx_n = rx_n = ignoring = closed = head_n = remaining = greeting_n = greeting_end = message_n = encrypted = 0;
 		conn = tcp->newConnection(server, port, false);
-		if (!conn) { fail(T("No puedo abrir la red", "Can't open the network", "ネットワークを開けません"), 0); return; }
+		if (!conn) { fail(T(T_NO_NETWORK), 0); return; }
 		net = NETWORK_OPENING;
 		last_data = now();
 		tcp->setConnectTimeout(conn, 15000);
@@ -625,10 +624,10 @@ static void run_network(void) {
 		tcp->setReadBufferSize(conn, 16384);
 		tcp->setConnectionClosedCallback(conn, on_close);
 		PDNetErr e = tcp->open(conn, on_open, NULL);
-		if (e != NET_OK) fail(T("Sin conexión: error", "No connection: error", "接続できません: エラー"), e);
+		if (e != NET_OK) fail(T(T_NO_CONNECTION_ERROR), e);
 	} else if (net == NETWORK_OPENING) {
-		if (closed) fail(T("Sin conexión", "No connection", "接続できません"), tcp->getError(conn));
-		else if (now() - last_data > 20000) fail(T("Internet no responde", "The internet isn't responding", "インターネットの応答なし"), 0);
+		if (closed) fail(T(T_NO_CONNECTION), tcp->getError(conn));
+		else if (now() - last_data > 20000) fail(T(T_NO_INTERNET), 0);
 	} else if (net == NETWORK_HANDSHAKE || net == NETWORK_OPEN) {
 		static uint8_t raw[sizeof rx];
 		int was_closed = closed, got = 0;
@@ -636,7 +635,7 @@ static void run_network(void) {
 			int available = (int)tcp->getBytesAvailable(conn), space = (int)sizeof rx - rx_n - message_n; // what is read always fits in rx once decrypted
 			if (available > 0 && space > 0) {
 				int n = tcp->read(conn, raw, available < space ? available : space);
-				if (n < 0 && n != NET_READ_BUSY && n != NET_READ_TIMEOUT) { fail(T("Conexión cortada: error", "Connection lost: error", "接続が切れました: エラー"), n); return; }
+				if (n < 0 && n != NET_READ_BUSY && n != NET_READ_TIMEOUT) { fail(T(T_LOST_ERROR), n); return; }
 				if (n > 0) { got = 1; last_data = now(); unpack(raw, n); }
 			}
 			if (net == NETWORK_OPEN) read_frames();
@@ -645,16 +644,16 @@ static void run_network(void) {
 		if (net != NETWORK_HANDSHAKE && net != NETWORK_OPEN) return;
 		if (was_closed && !got) {
 			if (state == PAIRING) { // paired, or someone got the code wrong: it changes
-				if (!room[0] && encrypted) fail(T("Ese código no valía", "That code didn't work", "コードが無効でした"), 0); else net = NETWORK_BROKEN;
-			} else fail(T("Conexión cortada", "Connection lost", "接続が切れました"), 0);
+				if (!room[0] && encrypted) fail(T(T_WRONG_CODE), 0); else net = NETWORK_BROKEN;
+			} else fail(T(T_LOST), 0);
 			return;
 		}
-		if (now() - last_data > (net == NETWORK_HANDSHAKE ? 20000 : 60000)) { fail(T("Internet no responde", "The internet isn't responding", "インターネットの応答なし"), 0); return; }
+		if (now() - last_data > (net == NETWORK_HANDSHAKE ? 20000 : 60000)) { fail(T(T_NO_INTERNET), 0); return; }
 		if (net == NETWORK_OPEN && now() - last_ping > 20000) { last_ping = now(); frame(9, NULL, 0, NULL, 0); } // the bridge answers
 		if (tx_n) {
 			int n = tcp->write(conn, tx, tx_n < 4096 ? tx_n : 4096);
 			if (n > 0) { memmove(tx, tx + n, tx_n - n); tx_n -= n; }
-			else if (n < 0 && n != NET_WRITE_BUSY && n != NET_WRITE_TIMEOUT) fail(T("Conexión cortada: error", "Connection lost: error", "接続が切れました: エラー"), n);
+			else if (n < 0 && n != NET_WRITE_BUSY && n != NET_WRITE_TIMEOUT) fail(T(T_LOST_ERROR), n);
 		}
 	} else if (net == NETWORK_BROKEN) {
 		if (conn) { TCPConnection* c = conn; conn = NULL; tcp->close(c); tcp->release(c); }
@@ -700,7 +699,7 @@ static void start_talking(void) {
 	if (state != READY) return;
 	request_mic();
 	if (mic_permission == MIC_ASKING) return;
-	if (mic_permission == MIC_DENIED) { notify(T("Permite el micrófono en Ajustes", "Allow the microphone in Settings", "設定でマイクを許可してください")); return; }
+	if (mic_permission == MIC_DENIED) { notify(T(T_ALLOW_MIC)); return; }
 	mic.out = mic.in;
 	voice_ended = 0;
 	notify("");
@@ -708,7 +707,7 @@ static void start_talking(void) {
 	demo_voice = fopen(ORBOT_DEMO "/voice.mulaw", "rb");
 	recording = 1;
 #else
-	if (!pd->sound->setMicCallback(on_mic, NULL, kMicInputAutodetect)) { notify(T("El micrófono no arranca", "The microphone won't start", "マイクを開始できません")); return; }
+	if (!pd->sound->setMicCallback(on_mic, NULL, kMicInputAutodetect)) { notify(T(T_MIC_FAILED)); return; }
 	recording = 1;
 #endif
 	send_frame('S', NULL, 0);
@@ -743,8 +742,8 @@ static void leave_turn(char kind, const char* d, int n, const char* what) { // t
 static int connected(void) { return state != CONNECTING && state != PAIRING; }
 
 static const char* new_chat_title(char m) { // with a single AI there is nothing to choose
-	if (strlen(engines) < 2) return T("Chat nuevo", "New chat", "新しい会話");
-	return m == 'x' ? T("Chat nuevo con Codex", "New chat with Codex", "Codexと新しい会話") : T("Chat nuevo con Claude", "New chat with Claude", "Claudeと新しい会話");
+	if (strlen(engines) < 2) return T(T_NEW_CHAT);
+	return m == 'x' ? T(T_NEW_CHAT_CODEX) : T(T_NEW_CHAT_CLAUDE);
 }
 static void chat_with(char m) {
 	if (!connected()) return;
@@ -776,10 +775,9 @@ static int read_setting(const char* file, int v) {
 	return c ? c == '1' : v;
 }
 
-// The menu is drawn by the system, which doesn't always have Japanese characters
-static const char* text_mode_title(void) { return T("Modo texto", "Text mode", "Text mode"); }
+static const char* text_mode_title(void) { return T(T_TEXT_MODE); }
 
-static const char* languages_title(void) { return T("Idiomas", "Languages", "Languages"); }
+static const char* languages_title(void) { return T(T_LANGUAGE_LIST); }
 static int choosing, selected_language; // the language screen
 static void open_languages(void* ud) {
 	if (net == NETWORK_DIAG) return;
@@ -827,7 +825,7 @@ static void choose(void) {
 	Saved* g = &saved[i - n];
 	char d[41] = { g->engine };
 	memcpy(d + 1, g->id, strlen(g->id));
-	leave_turn('V', d, 1 + (int)strlen(g->id), T("Abriendo", "Opening", "開いています"));
+	leave_turn('V', d, 1 + (int)strlen(g->id), T(T_OPENING));
 	strcpy(opened, g->title);
 }
 
@@ -921,13 +919,13 @@ static void centered(LCDFont* f, const char* t, int y) {
 }
 
 static const char* state_text(void) {
-	if (net == NETWORK_DENIED) return T("Permite la red en Ajustes", "Allow the network in Settings", "設定でネットワークを許可してください");
-	if (state == CONNECTING) return pd->network->getStatus() == kWifiNotAvailable ? T("Sin WiFi: revisa Ajustes", "No Wi-Fi: check Settings", "Wi-Fiなし: 設定を確認してください") : reason[0] ? reason : T("Conectando", "Connecting", "接続中");
-	if (state == LISTENING) return T("Te escucho", "Listening", "聞いています");
+	if (net == NETWORK_DENIED) return T(T_ALLOW_NETWORK);
+	if (state == CONNECTING) return pd->network->getStatus() == kWifiNotAvailable ? T(T_NO_WIFI) : reason[0] ? reason : T(T_CONNECTING);
+	if (state == LISTENING) return T(T_LISTENING);
 	if (state == SPEAKING) return "";
 	if (notice[0]) return notice;
-	if (state == THINKING) return T("Pensando", "Thinking", "考え中");
-	return T("Mantén A para hablar", "Hold A to talk", "Aを押しながら話す");
+	if (state == THINKING) return T(T_THINKING);
+	return T(T_HOLD_A);
 }
 
 // Bottom left and small: the d-pad, with its left arm filled, opens the history.
@@ -937,9 +935,11 @@ static void draw_hint(int y) {
 	pd->graphics->fillRect(8, y + 4, 13, 5, kColorBlack);
 	pd->graphics->fillRect(13, y + 1, 3, 11, kColorWhite);
 	pd->graphics->fillRect(13, y + 5, 7, 3, kColorWhite);
-	const char* t = T("Historial", "History", "履歴");
-	pd->graphics->setFont(language == JAPANESE ? font : font_small);
-	pd->graphics->drawText(t, strlen(t), kUTF8Encoding, 25, language == JAPANESE ? y - 4 : y);
+	const char* t = T(T_HISTORY);
+	int plain = 1; // the small font only has English letters
+	for (const char* c = t; *c; c++) plain &= !(*c & 0x80);
+	pd->graphics->setFont(plain ? font_small : font);
+	pd->graphics->drawText(t, strlen(t), kUTF8Encoding, 25, plain ? y : y - 4);
 	pd->graphics->setFont(font);
 }
 
@@ -991,7 +991,7 @@ static void draw_chat(void) {
 	if (r > 11) r = 11;
 	pd->graphics->fillRect(0, VIEW_HEIGHT, 400, 240 - VIEW_HEIGHT, kColorWhite);
 	pd->graphics->fillRect(0, VIEW_HEIGHT, 400, 1, kColorBlack);
-	const char *t = state == SPEAKING ? T("B para callar", "B to stop", "Bで停止") : state_text(), *n = name(engine);
+	const char *t = state == SPEAKING ? T(T_B_TO_STOP) : state_text(), *n = name(engine);
 	if (has_hint()) { draw_hint(220); centered(font, t, 215); }
 	else {
 		char clipped[96];
@@ -1021,8 +1021,8 @@ static void draw_history(void) {
 		int y = (f - first) * ROW_HEIGHT;
 		if (f < n) {
 			title = new_chat_title(engines[f]);
-			if (f == n - 1 && loading) strcat(detail, T("Cargando el historial", "Loading history", "履歴を読み込み中"));
-			else if (f == n - 1 && !saved_n) strcat(detail, T("Aún no hay charlas guardadas", "No saved chats yet", "保存された会話はまだありません"));
+			if (f == n - 1 && loading) strcat(detail, T(T_LOADING_HISTORY));
+			else if (f == n - 1 && !saved_n) strcat(detail, T(T_NO_CHATS));
 		} else if (f < total - 1) {
 			Saved* g = &saved[f - n];
 			title = g->title;
@@ -1030,8 +1030,8 @@ static void draw_history(void) {
 			strcat(detail, " · "); strcat(detail, g->folder);
 			strcat(detail, " · "); strcat(detail, g->when);
 		} else {
-			title = confirming ? T("¿Seguro? Pulsa A otra vez", "Sure? Press A again", "よろしいですか？もう一度Aを押す") : T("Conectar con otro ordenador", "Connect to another computer", "別のPCに接続");
-			strcat(detail, confirming ? T("Se olvidará el de ahora", "The current one will be forgotten", "今の接続は解除されます") : connected() ? "" : T("El de ahora no responde", "The current one isn't responding", "今のPCは応答していません"));
+			title = confirming ? T(T_SURE) : T(T_OTHER_COMPUTER);
+			strcat(detail, confirming ? T(T_WILL_FORGET) : connected() ? "" : T(T_NOT_RESPONDING));
 		}
 		if (f == selected) pd->graphics->fillRoundRect(4, y + 2, 384, ROW_HEIGHT - 4, 9, kColorBlack);
 		pd->graphics->setDrawMode(f == selected ? kDrawModeFillWhite : kDrawModeFillBlack);
@@ -1102,26 +1102,26 @@ static void draw(void) {
 	pd->graphics->clear(kColorWhite);
 	if (net == NETWORK_DIAG) {
 		WifiStatus w = pd->network->getStatus();
-		centered(font, w == kWifiConnected ? T("WiFi conectada", "Wi-Fi connected", "Wi-Fi接続済み") : w == kWifiNotAvailable ? T("WiFi no disponible", "Wi-Fi not available", "Wi-Fiは使えません") : T("WiFi sin conectar", "Wi-Fi not connected", "Wi-Fi未接続"), 8);
+		centered(font, w == kWifiConnected ? T(T_WIFI_CONNECTED) : w == kWifiNotAvailable ? T(T_WIFI_NOT_AVAILABLE) : T(T_WIFI_NOT_CONNECTED), 8);
 		for (int i = 0; i < CHECKS; i++) {
-			const char* texts[] = { T("bien", "OK", "OK"), "", T("probando", "testing", "確認中"), T("sin permiso", "not allowed", "許可なし"), T("no responde", "timed out", "時間切れ"), T("sin respuesta", "no answer", "応答なし") };
+			const char* results[] = { T(T_CHECK_OK), "", T(T_CHECK_TRYING), T(T_CHECK_NOT_ALLOWED), T(T_CHECK_TIMED_OUT), T(T_CHECK_NO_ANSWER) };
 			char r[64], ms[64];
 			int e = checks[i].result, y = 78 + i * 40;
-			with_number(r, e < 0 ? "error" : texts[e], e < 0 ? e : 0);
+			with_number(r, e < 0 ? "error" : results[e], e < 0 ? e : 0);
 			pd->graphics->drawText(checks[i].name, strlen(checks[i].name), kUTF8Encoding, 16, y);
-			pd->graphics->drawText(r, strlen(r), kUTF8Encoding, 218, y);
+			pd->graphics->drawText(r, strlen(r), kUTF8Encoding, 196, y);
 			if (e == D_PENDING || e == D_TRYING) continue;
 			with_number(ms, "", checks[i].ms);
 			strcat(ms, " ms");
-			pd->graphics->drawText(ms, strlen(ms), kUTF8Encoding, 315, y);
+			pd->graphics->drawText(ms, strlen(ms), kUTF8Encoding, 390 - measure(ms, (int)strlen(ms)), y);
 		}
-		centered(font, diag_i < CHECKS ? T("Comprobando la red", "Checking the network", "ネットワークを確認中") : T("Listo. B para volver", "Done. B to go back", "完了。Bで戻る"), 212);
+		centered(font, diag_i < CHECKS ? T(T_CHECKING) : T(T_CHECKED), 212);
 		return;
 	}
 	ball(200, state == PAIRING ? 62 : 104, (now() % 1000000) / 1000.0f);
 	const char* footer = state_text();
-	if (state == CONNECTING && net != NETWORK_DENIED) { centered(font, footer, 188); footer = diag_requested ? T("Un momento", "One moment", "お待ちください") : T("A para comprobar la red", "A to check the network", "Aでネットワークを確認"); }
-	if (state == PAIRING) { centered(font_large, code, 130); footer = T("Escríbelo en Orbot, en tu ordenador", "Type it in Orbot on your computer", "PCのOrbotに入力してください"); }
+	if (state == CONNECTING && net != NETWORK_DENIED) { centered(font, footer, 188); footer = diag_requested ? T(T_ONE_MOMENT) : T(T_A_TO_CHECK); }
+	if (state == PAIRING) { centered(font_large, code, 130); footer = T(T_TYPE_CODE); }
 	char clipped[96];
 	centered(font, shorten(footer, 384, clipped), 212);
 	if (has_hint()) draw_hint(217);
