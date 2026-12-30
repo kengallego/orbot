@@ -42,7 +42,8 @@ Keep Orbot open on the computer while you use the Playdate.
 | **D-pad left** | History and new chats |
 | **Crank** | Scroll |
 
-**Text mode** and **Languages** are in the console's menu.
+**Text mode** and **Languages** are in the console's menu. Speak in English, Spanish or Japanese and Orbot answers in the same one;
+when it isn't clear, it uses the one chosen in Languages.
 
 By default, Orbot changes nothing on your computer.
 

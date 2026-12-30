@@ -45,13 +45,19 @@ impl Transcriber {
         Ok(transcriber)
     }
 
-    /// Blocks the thread for about a second.
-    pub fn transcribe(&self, audio: &[f32], language: Language) -> Result<String> {
+    /// What was said and in which language. When in doubt, `chosen` wins. Blocks the thread for about a second.
+    pub fn transcribe(&self, audio: &[f32], chosen: Language) -> Result<(String, Language)> {
+        let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8));
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.pcm_to_mel(audio, threads)?;
+        let (_, odds) = state.lang_detect(0, threads)?;
+        let language = spoken(chosen, |l| whisper_rs::get_lang_id(l.code()).map_or(0.0, |i| odds[i as usize]));
         let mut p = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
         p.set_language(Some(language.code()));
-        p.set_n_threads(std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 8)) as i32);
-        if !GPU {
-            // Whisper always analyses 30 s. With just enough it takes a third and, above 512 (10 s), it is equally accurate.
+        p.set_n_threads(threads as i32);
+        // Whisper always analyses 30 s. With just enough it takes a third and, above 512 (10 s), it is equally accurate, except
+        // for a lone "yes": the GPU can afford the whole for those. Detecting the language uses the length of the last question.
+        if !GPU || audio.len() > 16_000 {
             p.set_audio_ctx((audio.len() / 320 + 128).clamp(512, 1500) as i32);
         }
         p.set_no_context(true);
@@ -60,14 +66,19 @@ impl Transcriber {
         p.set_print_realtime(false);
         p.set_print_special(false);
         p.set_print_timestamps(false);
-        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         state.full(p, audio)?;
         let mut text = String::new();
         for chunk in state.as_iter() {
             text += &chunk.to_str_lossy()?;
         }
-        Ok(clean_transcript(&text))
+        Ok((clean_transcript(&text), language))
     }
+}
+
+/// Whisper knows a hundred languages and mistakes some for their neighbours: only ours are compared, and changing takes a clear lead.
+fn spoken(chosen: Language, odds: impl Fn(Language) -> f32) -> Language {
+    let total: f32 = Language::ALL.iter().map(|&l| odds(l)).sum();
+    Language::ALL.into_iter().find(|&l| odds(l) > 0.8 * total).unwrap_or(chosen)
 }
 
 pattern!(TAGS, r"\[[^\]]*\]|\([^)]*\)|（[^）]*）|【[^】]*】");
@@ -265,6 +276,51 @@ mod tests {
         assert_eq!(f.rest().as_deref(), Some("次に"));
         assert_eq!(f.rest(), None);
         assert!(f.add("Ask Dr. López").is_empty());
+    }
+
+    #[test]
+    fn the_language_only_changes_with_a_clear_lead() {
+        let odds = |en, es, ja| move |l| match l {
+            Language::English => en,
+            Language::Spanish => es,
+            Language::Japanese => ja,
+        };
+        assert_eq!(spoken(Language::English, odds(0.02, 0.9, 0.0)), Language::Spanish);
+        assert_eq!(spoken(Language::English, odds(0.01, 0.2, 0.0)), Language::Spanish);
+        assert_eq!(spoken(Language::English, odds(0.4, 0.5, 0.0)), Language::English);
+        assert_eq!(spoken(Language::Japanese, odds(0.0, 0.0, 0.0)), Language::Japanese);
+    }
+
+    /// With the real model: `ORBOT_WHISPER=… cargo test --release -- --ignored --nocapture recognises`.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore]
+    async fn recognises_the_language() {
+        let transcriber = Transcriber::load(Path::new(&std::env::var("ORBOT_WHISPER").unwrap())).unwrap();
+        let synth = Synth::new(Path::new(""), [None, None, None]);
+        let all = [
+            (Language::Spanish, ["¿Qué tiene mi web y qué le falta?", "Sí.", "Vale, hazlo.", "Abre el archivo README del proyecto Orbot."]),
+            (Language::English, ["What does my website have?", "Yes.", "Okay, do it.", "Open the README file of the Orbot project."]),
+            (Language::Japanese, ["私のサイトには何がありますか。", "はい。", "それをお願いします。", "プロジェクトのREADMEを開いてください。"]),
+        ];
+        let mut wrong = Vec::new();
+        for (language, texts) in all {
+            for text in texts {
+                let pcm = synth.speak(text, language).await.unwrap();
+                let n = pcm.len() * 16_000 / VOICE_RATE;
+                let audio: Vec<f32> = (0..n).map(|i| pcm[i * VOICE_RATE / 16_000] as f32 / 32_768.0).collect();
+                for chosen in Language::ALL {
+                    let t = std::time::Instant::now();
+                    let (heard, found) = transcriber.transcribe(&audio, chosen).unwrap();
+                    println!("{language:?}, chosen {chosen:?}: {found:?} «{heard}» in {:?}", t.elapsed());
+                    if found != language {
+                        wrong.push((text, chosen));
+                    }
+                }
+            }
+        }
+        // A single short word may stay in the chosen language.
+        assert!(wrong.iter().all(|(t, _)| t.chars().count() < 5), "{wrong:?}");
     }
 
     #[test]

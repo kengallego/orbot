@@ -1,4 +1,4 @@
-//! The language being spoken. The console picks it; English by default.
+//! The language being spoken. The console picks the one for its texts, English by default; the voice is recognised in any of them.
 
 use std::sync::LazyLock;
 
@@ -11,8 +11,10 @@ pub enum Language {
 }
 
 impl Language {
+    pub const ALL: [Self; 3] = [Language::English, Language::Spanish, Language::Japanese];
+
     pub fn from_code(code: &[u8]) -> Option<Self> {
-        [Language::English, Language::Spanish, Language::Japanese].into_iter().find(|i| i.code().as_bytes() == code)
+        Self::ALL.into_iter().find(|i| i.code().as_bytes() == code)
     }
 
     /// The one Whisper understands.

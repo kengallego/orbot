@@ -228,9 +228,11 @@ async fn answer(app: Arc<App>, chat: SharedChat, output: Output, audio: Vec<u8>,
     }
 }
 
+/// `language` is the one chosen on the console: for the notices and when it isn't clear which one the person speaks.
 async fn turn(app: &Arc<App>, chat: &SharedChat, output: &Output, audio: Vec<u8>, language: Language) -> Result<()> {
     let start = Instant::now();
-    let text = tokio::task::spawn_blocking({
+    let mut chat = chat.lock().await;
+    let (text, spoken) = tokio::task::spawn_blocking({
         let app = app.clone();
         move || app.transcriber.transcribe(&to_16k(&audio), language)
     })
@@ -240,6 +242,7 @@ async fn turn(app: &Arc<App>, chat: &SharedChat, output: &Output, audio: Vec<u8>
         return Ok(());
     }
     let transcribed = start.elapsed();
+    chat.answer_in(spoken);
     for t in split_text(&for_screen(&text), 1024) {
         output.send((b'T', t.into())).await?;
     }
@@ -247,7 +250,6 @@ async fn turn(app: &Arc<App>, chat: &SharedChat, output: &Output, audio: Vec<u8>
     // The AI writes, the text is split into sentences and they are read in order, all at once.
     let (events, mut to_split) = mpsc::unbounded_channel();
     let (sentences, mut to_say) = mpsc::unbounded_channel::<String>();
-    let mut chat = chat.lock().await;
     let split = async move {
         let mut f = Sentences::default();
         let mut first = None;
@@ -273,7 +275,7 @@ async fn turn(app: &Arc<App>, chat: &SharedChat, output: &Output, audio: Vec<u8>
         let mut first = None;
         let mut sent = 0;
         while let Some(sentence) = to_say.recv().await {
-            let pcm = match app.synth.speak(&sentence, language).await {
+            let pcm = match app.synth.speak(&sentence, spoken).await {
                 Ok(pcm) => pcm,
                 Err(e) => {
                     eprintln!("Sentence without voice: {e:#}"); // the text keeps reaching the screen

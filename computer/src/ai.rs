@@ -152,6 +152,12 @@ impl Chat {
         }
     }
 
+    /// The person switched language while talking: a reminder is enough, without reopening the process.
+    pub fn answer_in(&mut self, language: Language) {
+        self.remind_language |= self.settings.language != language;
+        self.settings.language = language;
+    }
+
     pub fn prepare(&mut self) -> Result<()> {
         if self.engine == Engine::Claude && self.process.is_none() {
             let args = self.claude_args();
