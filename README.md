@@ -42,8 +42,9 @@ Keep Orbot open on the computer while you use the Playdate.
 | **D-pad left** | History and new chats |
 | **Crank** | Scroll |
 
-**Text mode** and **Languages** are in the console's menu. Speak in English, Spanish or Japanese and Orbot answers in the same one;
-when it isn't clear, it uses the one chosen in Languages.
+**Text mode** and **Languages** are in the console's menu. Orbot answers in the language you speak: English, Spanish, French,
+German, Italian, Portuguese, Dutch, Polish, Turkish, Russian, Japanese, Chinese or Korean. When it isn't clear, it uses the one chosen in Languages.
+On Windows and Linux, answers in Chinese and Korean are only read: there is no free voice for them yet.
 
 By default, Orbot changes nothing on your computer.
 
@@ -58,7 +59,7 @@ The programs are not signed.
 - **Windows** (10 or later): More info → Run anyway.
 
 Linux needs x86-64 and Ubuntu 22.04, Debian 12 or later. The first time, the voices are downloaded: about 575 MB on a Mac with Apple
-Silicon, 190 MB on an Intel Mac and 360 MB on Windows and Linux.
+Silicon, 190 MB on an Intel Mac and 280 MB on Windows and Linux, plus 63 MB for each other language the first time you use it.
 
 </details>
 
@@ -96,7 +97,7 @@ The Playdate only offers the AIs ticked on the computer: with both, you choose b
 | Linux | Full chat in a container, with a simulated AI |
 | Windows | Starts and downloads in an emulator. **The window, the voice and a chat on a real PC are still untested** |
 
-The Japanese texts haven't been reviewed by a speaker.
+Only the Spanish texts have been reviewed by a speaker.
 
 </details>
 
@@ -163,7 +164,7 @@ These variables override the window. `orbot --terminal` opens it without one.
 | `ORBOT_CHANGES=yes` | Allows modifying files in that folder |
 | `ORBOT_AI` | `claude`, `codex` or `both`: the AIs the console can use |
 | `ORBOT_MODEL`, `ORBOT_CODEX_MODEL` | The model. For Claude, `haiku` by default, the fastest |
-| `ORBOT_VOICE_EN`, `ORBOT_VOICE_ES`, `ORBOT_VOICE_JA` | Voices from `say -v '?'` (Samantha, Mónica and Kyoko) or, outside the Mac, from Piper and an `.htsvoice` for Japanese |
+| `ORBOT_VOICE_EN`, `ORBOT_VOICE_FR`… | Voice for each language: one from `say -v '?'` or, outside the Mac, a Piper one placed in the data folder (an `.htsvoice` for Japanese) |
 | `ORBOT_LANGUAGE` | `es` or `en`, for the window |
 | `ORBOT_BRIDGE`, `ORBOT_DATA`, `ORBOT_WHISPER` | Bridge address, data folder and model path |
 
@@ -172,7 +173,7 @@ These variables override the window. `orbot --terminal` opens it without one.
 <details>
 <summary><b>Tests</b></summary>
 
-`cargo test` in `computer/`. `playdate/tests/bench.sh folder` runs the real console app on the Mac, against a bridge and an Orbot
+`cargo test` in `computer/`. `playdate/tests/texts.py` checks that every text fits on the screen. `playdate/tests/bench.sh folder` runs the real console app on the Mac, against a bridge and an Orbot
 that are already open. The folder holds `server.txt` (the bridge address) and `voice.mulaw`, a question in μ-law at 14,700 Hz.
 `ORBOT_SCRIPT` simulates buttons (see `demo` in `main.c`), `ORBOT_IDLE=1` leaves it connected without talking and `ORBOT_SHOT_MS`
 sets how often it saves a screenshot.
@@ -184,8 +185,10 @@ sets how often it saves a screenshot.
 
 - [Whisper](https://github.com/ggml-org/whisper.cpp) (MIT), [Piper](https://github.com/rhasspy/piper) (MIT) and
   [Monocypher](https://monocypher.org) (CC0 or BSD).
-- Roobert font, from the Playdate SDK. Japanese font [DotGothic16](https://github.com/fontworks-fonts/DotGothic16) (SIL OFL 1.1).
-- Voices: davefx (CC0), LJ Speech (public domain) and
+- Roobert font, from the Playdate SDK. Japanese font [DotGothic16](https://github.com/fontworks-fonts/DotGothic16) and Chinese and
+  Korean font [Unifont](https://unifoundry.com/unifont/) (both SIL OFL 1.1).
+- Voices for [Piper](https://huggingface.co/rhasspy/piper-voices): LJ Speech (public domain),
+  [SIWIS](https://datashare.ed.ac.uk/handle/10283/2353) (CC BY 4.0) and davefx, thorsten, paola, faber, pim, gosia, fettah and denis (CC0). Japanese:
   [HTS voice tohoku-f01](https://github.com/icn-lab/htsvoice-tohoku-f01), © 2015 Ito-Nose Laboratory, Tohoku University
   ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
 - Japanese: [jpreprocess](https://github.com/jpreprocess/jpreprocess), [jbonsai](https://github.com/jpreprocess/jbonsai) and
