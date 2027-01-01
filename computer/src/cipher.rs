@@ -103,6 +103,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn identity_persists_and_is_private() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();

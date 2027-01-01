@@ -1,5 +1,7 @@
 # Builds Orbot for Windows and Linux (x86-64) from any computer with Docker.
-FROM ubuntu:22.04
+# Linux needs an old glibc; Windows needs binutils 2.44 or newer: older ones break thread variables under ASLR and the .exe crashes on opening.
+ARG BASE=ubuntu:22.04
+FROM $BASE
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates git make cmake pkg-config libclang-dev clang \
     gcc g++ gcc-x86-64-linux-gnu g++-x86-64-linux-gnu g++-mingw-w64-x86-64-posix gcc-mingw-w64-x86-64-posix \
     && rm -rf /var/lib/apt/lists/*

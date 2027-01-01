@@ -32,10 +32,10 @@ fi
 
 in_docker() { # target, variables…
 	docker run --rm -v $root:/orbot:ro -v orbot-cargo:/root/.cargo/registry -v $cache/$1:/output -w /orbot/computer \
-		-e GGML_NATIVE=OFF ${intel/#/-e} "${@:2}" orbot-build cargo build --release --locked --target $1 --target-dir /output
+		-e GGML_NATIVE=OFF ${intel/#/-e} "${@:2}" orbot-build-$1 cargo build --release --locked --target $1 --target-dir /output
 }
-if wants windows || wants linux; then docker build -q -t orbot-build packaging > /dev/null; fi
 if wants windows; then
+	docker build -q -t orbot-build-x86_64-pc-windows-gnu --build-arg BASE=debian:trixie packaging > /dev/null
 	# Without that vector setting, gcc for Windows generates code that can crash with AVX. And its headers lack a power saving function from Windows 8.
 	avx="-Wa,-muse-unaligned-vector-move -D_WIN32_WINNT=0x0601"
 	in_docker x86_64-pc-windows-gnu -e CMAKE=/orbot/packaging/cmake-windows.sh -e CFLAGS_x86_64_pc_windows_gnu=$avx -e CXXFLAGS_x86_64_pc_windows_gnu=$avx \
@@ -44,6 +44,7 @@ if wants windows; then
 	cp $cache/x86_64-pc-windows-gnu/x86_64-pc-windows-gnu/release/orbot.exe $out/Orbot-Windows.exe
 fi
 if wants linux; then
+	docker build -q -t orbot-build-x86_64-unknown-linux-gnu packaging > /dev/null
 	in_docker x86_64-unknown-linux-gnu -e CMAKE_SYSTEM_NAME=Linux -e CMAKE_SYSTEM_PROCESSOR=x86_64 \
 		-e "BINDGEN_EXTRA_CLANG_ARGS=--target=x86_64-linux-gnu -I/usr/x86_64-linux-gnu/include"
 	mkdir -p $cache/orbot && cp $cache/x86_64-unknown-linux-gnu/x86_64-unknown-linux-gnu/release/orbot packaging/orbot.png $cache/orbot/
