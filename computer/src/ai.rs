@@ -353,6 +353,10 @@ impl Chat {
         ] {
             a.extend(["-c".into(), c]);
         }
+        if cfg!(windows) {
+            // Without its personal configuration it has no sandbox there, and it refuses every command, even reading.
+            a.extend(["-c", "windows.sandbox=\"unelevated\""].map(String::from));
+        }
         if let Some(m) = &self.settings.codex_model {
             a.extend(["-m".into(), m.clone()]);
         }
