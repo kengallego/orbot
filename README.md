@@ -4,7 +4,7 @@
 
 **Talk to Claude or Codex from a Playdate.**
 
-Hold A, ask out loud and listen to the answer. In English, Spanish and Japanese.
+Hold A, ask out loud and listen to the answer. In 13 languages.
 
 [**Download**](../../releases/latest)
 
@@ -16,7 +16,7 @@ Orbot uses the **Claude Code** or **Codex** already on your computer, with your 
 
 ## Install
 
-You need a Playdate with Wi-Fi and a computer with [Claude Code](https://code.claude.com/docs/en/quickstart) or
+You need an internet connection, a Playdate with Wi-Fi and a computer with [Claude Code](https://code.claude.com/docs/en/quickstart) or
 [Codex](https://developers.openai.com/codex/cli) installed and signed in.
 
 1. **Playdate:** upload `Orbot.pdx.zip` to [play.date/account/sideload](https://play.date/account/sideload/) and install it from
@@ -95,7 +95,7 @@ The Playdate only offers the AIs ticked on the computer: with both, you choose b
 | Playdate | Versions up to 0.7, on a real console. Everything later, with the simulated console |
 | Mac | Full chat with Claude and with Codex on Apple Silicon; Intel, emulated |
 | Linux | Full chat in a container, with a simulated AI |
-| Windows | Starts and downloads in an emulator. **The window, the voice and a chat on a real PC are still untested** |
+| Windows | Full chat on one Windows 11 PC |
 
 Only the Spanish texts have been reviewed by a speaker.
 
